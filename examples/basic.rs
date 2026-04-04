@@ -17,12 +17,8 @@ impl Command<Services> for Increment {
     type Output = i32;
     type Error = IncrError;
 
-    async fn execute<F>(self, _: Services, on_complete: F) -> ControlFlow
-    where
-        F: OnComplete<Result<Self::Output, Self::Error>>,
-    {
-        on_complete.run(Ok(1));
-        ControlFlow::Continue
+    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+        Ok(1)
     }
 }
 
@@ -36,15 +32,10 @@ async fn main() {
         SharedDomainData::with_coalesce(AppData::default(), Duration::from_micros(500));
     tokio::spawn(write_handle.run());
 
-    ctx.execute(
-        Increment,
-        domain.handler(|data, result| {
-            if let Ok(val) = result {
-                data.counter += val;
-            }
-        }),
-    )
-    .go();
+    // High-level API: domain-bound executor with inline setter
+    domain.bind(&ctx)
+        .exec(Increment, |d, v: &i32| d.counter += *v)
+        .go();
 
     tokio::time::sleep(Duration::from_millis(10)).await;
 

@@ -4,13 +4,15 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use kanal::{unbounded, Receiver, Sender};
+use kanal::{Receiver, Sender, unbounded};
 use wherror::Error;
 
 /// Signals whether a command chain should continue or abort.
 ///
-/// Returned by [`Command::execute`]. [`ExecutionBuilder::go`] inspects
-/// each command's result and short-circuits the chain on [`ControlFlow::Break`].
+/// The framework automatically maps `Ok` from [`Command::execute`] to
+/// [`Continue`](ControlFlow::Continue) and `Err` to [`Break`](ControlFlow::Break).
+/// [`ExecutionBuilder::go`] and [`DomainChain::go`] inspect each command's result
+/// and short-circuit the chain on [`Break`](ControlFlow::Break).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlFlow {
     /// The command succeeded — proceed to the next command in the chain.
@@ -32,14 +34,8 @@ impl Command<Services> for Foo {
     type Output = i32;
     type Error = FooError;
 
-    /// Execute the command with the given services and reply handle.
-    async fn execute<F>(self, _: Services, on_complete: F) -> ControlFlow
-    where
-        F: OnComplete<Result<Self::Output, Self::Error>>,
-    {
-        let i = 42;
-        on_complete.run(Ok(i));
-        ControlFlow::Continue
+    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+        Ok(42)
     }
 }
 
@@ -51,8 +47,9 @@ pub struct Services {
 
 /// A domain command that can be executed asynchronously.
 ///
-/// Each command specifies its own output type and receives a [`OnComplete`] handle
-/// to process the result (ie: apply it to some state or send something via channel).
+/// Implementors return [`Result<Self::Output, Self::Error>`]. The framework
+/// automatically invokes the [`OnComplete`] callback and maps `Ok` to
+/// [`ControlFlow::Continue`] / `Err` to [`ControlFlow::Break`].
 #[async_trait]
 pub trait Command<S>: Send {
     /// The type of value produced by this command.
@@ -60,10 +57,12 @@ pub trait Command<S>: Send {
     /// The error type produced by this command on failure.
     type Error: Send + Sync + 'static;
 
-    /// Execute the command with the given services and reply handle.
-    async fn execute<F>(self, services: S, on_complete: F) -> ControlFlow
-    where
-        F: OnComplete<Result<Self::Output, Self::Error>>;
+    /// Execute the command with the given services.
+    ///
+    /// Return `Ok(output)` on success or `Err(e)` on failure.
+    /// The framework handles calling the [`OnComplete`] callback and
+    /// converting the result into [`ControlFlow`].
+    async fn execute(self, services: S) -> Result<Self::Output, Self::Error>;
 }
 
 /// Run this after command execution completes.
@@ -93,7 +92,7 @@ pub struct SystemCtx {
 }
 
 impl SystemCtx {
-    /// Begin a chained command execution.
+    /// Begin a chained command execution (low-level API).
     ///
     /// Returns an [`ExecutionBuilder`] that can be used to chain additional
     /// commands via [`then`](ExecutionBuilder::then). Call [`go`](ExecutionBuilder::go)
@@ -101,13 +100,24 @@ impl SystemCtx {
     ///
     /// Commands in the chain execute sequentially — each completes before
     /// the next begins.
+    ///
+    /// For a more ergonomic API, see [`SharedDomainData::bind`].
     pub fn execute<C, F>(&self, cmd: C, on_complete: F) -> ExecutionBuilder
     where
         C: Command<Services> + 'static,
         F: OnComplete<Result<C::Output, C::Error>> + Send + 'static,
     {
         let services = self.services.clone();
-        let fut = async move { cmd.execute(services, on_complete).await };
+        let fut = async move {
+            let result = cmd.execute(services).await;
+            let flow = if result.is_ok() {
+                ControlFlow::Continue
+            } else {
+                ControlFlow::Break
+            };
+            on_complete.run(result);
+            flow
+        };
         ExecutionBuilder {
             tasks: vec![Box::pin(fut)],
             services: self.services.clone(),
@@ -138,7 +148,16 @@ impl ExecutionBuilder {
         F: OnComplete<Result<C::Output, C::Error>> + Send + 'static,
     {
         let services = self.services.clone();
-        let fut = async move { cmd.execute(services, on_complete).await };
+        let fut = async move {
+            let result = cmd.execute(services).await;
+            let flow = if result.is_ok() {
+                ControlFlow::Continue
+            } else {
+                ControlFlow::Break
+            };
+            on_complete.run(result);
+            flow
+        };
         self.tasks.push(Box::pin(fut));
         self
     }
@@ -157,6 +176,300 @@ impl ExecutionBuilder {
                 }
             }
             ControlFlow::Continue
+        })
+    }
+}
+
+/// A domain-bound executor for chaining commands with ergonomic setters.
+///
+/// Created via [`SharedDomainData::bind`]. Commands are added via [`exec`](DomainExecutor::exec)
+/// or [`exec_discard`](DomainExecutor::exec_discard), producing a [`DomainChain`] that can be
+/// further extended with [`then_with`](DomainChain::then_with) for inter-command data passing.
+///
+/// # Type parameters
+///
+/// - `D`: The domain data type.
+pub struct DomainExecutor<D> {
+    domain: SharedDomainData<D>,
+    services: Services,
+    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>) + Send + Sync>>,
+}
+
+impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
+    /// Set a chain-level error callback.
+    ///
+    /// When any command in the chain returns `Err`, this callback is invoked
+    /// with the boxed error before the chain short-circuits.
+    pub fn on_error(
+        mut self,
+        f: impl Fn(Box<dyn std::error::Error + Send + Sync>) + Send + Sync + 'static,
+    ) -> Self {
+        self.error_handler = Some(Arc::new(f));
+        self
+    }
+
+    /// Execute a command and apply its output to domain state.
+    ///
+    /// The `setter` receives `&C::Output` (by reference) — this avoids requiring
+    /// `Clone` on the output type so it can be forwarded via [`then_with`](DomainChain::then_with).
+    ///
+    /// On success, the setter is called and the output is available for chaining.
+    /// On error, the [`on_error`](Self::on_error) callback is invoked (if set) and
+    /// the chain short-circuits.
+    pub fn exec<C>(
+        self,
+        cmd: C,
+        setter: impl Fn(&mut D, &C::Output) + Send + Sync + 'static,
+    ) -> DomainChain<D, C::Output>
+    where
+        C: Command<Services> + 'static,
+        C::Output: Clone + Send + 'static,
+        C::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let domain = self.domain.clone();
+        let services = self.services.clone();
+        let err_handler = self.error_handler.clone();
+        let setter = Arc::new(setter);
+
+        let future: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
+        > = Box::pin(async move {
+            match cmd.execute(services).await {
+                Ok(output) => {
+                    let setter = setter;
+                    let output_for_setter = output.clone();
+                    domain.modify(move |d| setter(d, &output_for_setter));
+                    Some(output)
+                }
+                Err(e) => {
+                    if let Some(h) = &err_handler {
+                        h(Box::new(e));
+                    }
+                    None
+                }
+            }
+        });
+
+        DomainChain {
+            future,
+            domain: self.domain.clone(),
+            services: self.services.clone(),
+            error_handler: self.error_handler,
+        }
+    }
+
+    /// Execute a command and discard its output.
+    ///
+    /// Useful for fire-and-forget commands where the result is not needed.
+    /// Returns a [`DomainChain`] with output type `()` so it can still be
+    /// continued with [`then_with`](DomainChain::then_with) if desired.
+    pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, ()>
+    where
+        C: Command<Services> + 'static,
+        C::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let services = self.services.clone();
+        let err_handler = self.error_handler.clone();
+
+        let future: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
+        > = Box::pin(async move {
+            match cmd.execute(services).await {
+                Ok(_) => Some(()),
+                Err(e) => {
+                    if let Some(h) = &err_handler {
+                        h(Box::new(e));
+                    }
+                    None
+                }
+            }
+        });
+
+        DomainChain {
+            future,
+            domain: self.domain.clone(),
+            services: self.services.clone(),
+            error_handler: self.error_handler,
+        }
+    }
+}
+
+/// A typed chain of sequential async command executions bound to a domain.
+///
+/// Created by [`DomainExecutor::exec`] or [`DomainExecutor::exec_discard`].
+/// Generic over `T` — the output type of the last executed command — which
+/// enables type-safe inter-command data passing via [`then_with`](DomainChain::then_with).
+///
+/// Internally represented as a composed future that produces `Option<T>`:
+/// `Some(output)` on success, `None` if any command in the chain failed (after
+/// invoking the error callback).
+///
+/// # Type parameters
+///
+/// - `D`: The domain data type.
+/// - `T`: The output type of the last command in the chain.
+pub struct DomainChain<D, T> {
+    future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send + 'static>>,
+    domain: SharedDomainData<D>,
+    services: Services,
+    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>) + Send + Sync>>,
+}
+
+impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
+    /// Execute an independent command, ignoring the previous output.
+    ///
+    /// The chain continues with the new command's output type `U`.
+    /// If the chain has already short-circuited (previous error), this
+    /// command is skipped.
+    pub fn exec<C>(
+        self,
+        cmd: C,
+        setter: impl Fn(&mut D, &C::Output) + Send + Sync + 'static,
+    ) -> DomainChain<D, C::Output>
+    where
+        C: Command<Services> + 'static,
+        C::Output: Clone + Send + 'static,
+        C::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let domain = self.domain.clone();
+        let services = self.services.clone();
+        let err_handler = self.error_handler.clone();
+        let setter = Arc::new(setter);
+
+        let future: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
+        > = Box::pin(async move {
+            if self.future.await.is_none() {
+                return None;
+            }
+            match cmd.execute(services).await {
+                Ok(output) => {
+                    let setter = setter;
+                    let output_for_setter = output.clone();
+                    domain.modify(move |d| setter(d, &output_for_setter));
+                    Some(output)
+                }
+                Err(e) => {
+                    if let Some(h) = &err_handler {
+                        h(Box::new(e));
+                    }
+                    None
+                }
+            }
+        });
+
+        DomainChain {
+            future,
+            domain: self.domain.clone(),
+            services: self.services.clone(),
+            error_handler: self.error_handler,
+        }
+    }
+
+    /// Execute a command and discard its output, ignoring the previous output.
+    ///
+    /// Returns a chain with output type `()`.
+    pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, ()>
+    where
+        C: Command<Services> + 'static,
+        C::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let services = self.services.clone();
+        let err_handler = self.error_handler.clone();
+
+        let future: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
+        > = Box::pin(async move {
+            if self.future.await.is_none() {
+                return None;
+            }
+            match cmd.execute(services).await {
+                Ok(_) => Some(()),
+                Err(e) => {
+                    if let Some(h) = &err_handler {
+                        h(Box::new(e));
+                    }
+                    None
+                }
+            }
+        });
+
+        DomainChain {
+            future,
+            domain: self.domain.clone(),
+            services: self.services.clone(),
+            error_handler: self.error_handler,
+        }
+    }
+
+    /// Execute a command whose input depends on the previous command's output.
+    ///
+    /// The `factory` closure receives `&T` (the previous output) and returns
+    /// the next command. The `setter` receives `&C::Output` on success.
+    ///
+    /// If the chain has already short-circuited, the factory is not called
+    /// and the chain remains short-circuited.
+    pub fn then<C, F>(
+        self,
+        factory: F,
+        setter: impl Fn(&mut D, &C::Output) + Send + Sync + 'static,
+    ) -> DomainChain<D, C::Output>
+    where
+        C: Command<Services> + 'static,
+        C::Output: Clone + Send + 'static,
+        C::Error: std::error::Error + Send + Sync + 'static,
+        F: FnOnce(&T) -> C + Send + 'static,
+    {
+        let domain = self.domain.clone();
+        let services = self.services.clone();
+        let err_handler = self.error_handler.clone();
+        let setter = Arc::new(setter);
+
+        let future: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
+        > = Box::pin(async move {
+            let prev = match self.future.await {
+                Some(v) => v,
+                None => return None,
+            };
+            let cmd = factory(&prev);
+            match cmd.execute(services).await {
+                Ok(output) => {
+                    let setter = setter;
+                    let output_for_setter = output.clone();
+                    domain.modify(move |d| setter(d, &output_for_setter));
+                    Some(output)
+                }
+                Err(e) => {
+                    if let Some(h) = &err_handler {
+                        h(Box::new(e));
+                    }
+                    None
+                }
+            }
+        });
+
+        DomainChain {
+            future,
+            domain: self.domain.clone(),
+            services: self.services.clone(),
+            error_handler: self.error_handler,
+        }
+    }
+
+    /// Spawn the entire chain on the tokio runtime.
+    ///
+    /// Returns a [`JoinHandle`](tokio::task::JoinHandle) that resolves to
+    /// [`ControlFlow::Continue`] if all commands succeeded, or
+    /// [`ControlFlow::Break`] if any command failed.
+    #[must_use = "the chain must be consumed with `.go()` to spawn execution"]
+    pub fn go(self) -> tokio::task::JoinHandle<ControlFlow> {
+        self.services.rt.spawn(async move {
+            if self.future.await.is_some() {
+                ControlFlow::Continue
+            } else {
+                ControlFlow::Break
+            }
         })
     }
 }
@@ -280,7 +593,7 @@ impl<D: Clone> Clone for SharedDomainData<D> {
     }
 }
 
-impl<D: Clone + Send + 'static> SharedDomainData<D> {
+impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
     /// Create a new shared data instance with the default 500µs coalesce interval.
     ///
     /// Returns the data handle and a [`DomainWriteHandle`] that must be spawned
@@ -299,10 +612,7 @@ impl<D: Clone + Send + 'static> SharedDomainData<D> {
     ///
     /// Returns the data handle and a [`DomainWriteHandle`] that must be spawned
     /// as a tokio task.
-    pub fn with_coalesce(
-        initial: D,
-        coalesce_interval: Duration,
-    ) -> (Self, DomainWriteHandle<D>) {
+    pub fn with_coalesce(initial: D, coalesce_interval: Duration) -> (Self, DomainWriteHandle<D>) {
         let (tx, rx) = unbounded();
         let swap = Arc::new(ArcSwap::from_pointee(initial));
         (
@@ -354,6 +664,27 @@ impl<D: Clone + Send + 'static> SharedDomainData<D> {
     {
         self.handler(|_, _| {})
     }
+
+    /// Create a domain-bound executor for ergonomic command chaining.
+    ///
+    /// Returns a [`DomainExecutor`] that has the domain pre-bound, so commands
+    /// can be added with inline setters without pre-creating or cloning handlers.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// domain.bind(&ctx)
+    ///     .exec(Add(10), |d, v: &i32| d.total += *v)
+    ///     .exec(Add(20), |d, v: &i32| d.total += *v)
+    ///     .go();
+    /// ```
+    pub fn bind(&self, ctx: &SystemCtx) -> DomainExecutor<D> {
+        DomainExecutor {
+            domain: self.clone(),
+            services: ctx.services.clone(),
+            error_handler: None,
+        }
+    }
 }
 
 /// A handle that writes results back into [`SharedDomainData`].
@@ -391,17 +722,21 @@ fn example_usage() {
         rt: rt.handle().clone(),
     };
     let ctx = SystemCtx { services };
-    let (domain, write_handle) = SharedDomainData::with_coalesce(
-        DomainData::default(),
-        Duration::from_micros(500),
-    );
+    let (domain, write_handle) =
+        SharedDomainData::with_coalesce(DomainData::default(), Duration::from_micros(500));
     rt.spawn(write_handle.run());
 
+    // High-level API: domain-bound executor with inline setter
+    domain
+        .bind(&ctx)
+        .exec(Foo, |d, v: &i32| d.foo_field += *v)
+        .go();
+
+    // Low-level API: explicit handler (still available)
     let handler = domain.handler(|data, result: Result<i32, FooError>| {
         if let Ok(output) = result {
             data.foo_field += output;
         }
     });
-
-    ctx.execute(Foo, handler);
+    ctx.execute(Foo, handler).go();
 }

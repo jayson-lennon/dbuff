@@ -18,12 +18,8 @@ impl Command<Services> for Add {
     type Output = i32;
     type Error = CmdError;
 
-    async fn execute<F>(self, _: Services, on_complete: F) -> ControlFlow
-    where
-        F: OnComplete<Result<Self::Output, Self::Error>>,
-    {
-        on_complete.run(Ok(self.0));
-        ControlFlow::Continue
+    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+        Ok(self.0)
     }
 }
 
@@ -34,12 +30,8 @@ impl Command<Services> for Log {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute<F>(self, _: Services, on_complete: F) -> ControlFlow
-    where
-        F: OnComplete<Result<Self::Output, Self::Error>>,
-    {
-        on_complete.run(Ok(self.0));
-        ControlFlow::Continue
+    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+        Ok(self.0)
     }
 }
 
@@ -55,25 +47,13 @@ async fn main() {
     );
     tokio::spawn(write_handle.run());
 
-    let add_handler = domain.handler(|data, result: Result<i32, CmdError>| {
-        if let Ok(val) = result {
-            data.total += val;
-        }
-    });
-
-    let log_handler = domain.handler(|data, result: Result<String, CmdError>| {
-        if let Ok(msg) = result {
-            data.log.push(msg);
-        }
-    });
-
     // Chain: Add(10) → Add(20) → Log("done") → Add(5)
     // All four updates arrive within the coalesce window → single batch
-    let handle = ctx
-        .execute(Add(10), add_handler.clone())
-        .then(Add(20), add_handler.clone())
-        .then(Log("done".into()), log_handler)
-        .then(Add(5), add_handler)
+    let handle = domain.bind(&ctx)
+        .exec(Add(10), |d, v: &i32| d.total += *v)
+        .exec(Add(20), |d, v: &i32| d.total += *v)
+        .exec(Log("done".into()), |d, msg: &String| d.log.push(msg.clone()))
+        .exec(Add(5), |d, v: &i32| d.total += *v)
         .go();
 
     let flow = handle.await.unwrap();

@@ -7,6 +7,7 @@ edition = "2024"
 arc-swap = "1"
 async-trait = "0.1.89"
 error-stack = { version = "0.7.0", features = ["serde"], optional = true }
+futures-util = "0.3"
 kanal = "0.1"
 parking_lot = "0.12"
 paste = "1"
@@ -16,6 +17,9 @@ wherror = "2.3.1"
 [features]
 default = []
 error-stack = ["dep:error-stack"]
+
+[dev-dependencies]
+rpds = "1"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

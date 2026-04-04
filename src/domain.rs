@@ -242,6 +242,42 @@ impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
             error_handler: None,
         }
     }
+
+    /// Create a domain-bound stream executor for ergonomic stream consumption.
+    ///
+    /// Returns a [`StreamExecutor`](crate::StreamExecutor) that can be
+    /// configured with a stream source, optional buffer strategy, and
+    /// optional batch interval.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use dbuff::*;
+    /// use std::time::Duration;
+    ///
+    /// # #[derive(Clone, Default)]
+    /// # struct Data { tokens: StreamStatus<Vec<String>> }
+    /// # async fn example() {
+    /// # let (domain, wh) = SharedDomainData::with_coalesce(Data::default(), Duration::from_millis(1));
+    /// # tokio::spawn(wh.run());
+    /// # let rt = tokio::runtime::Handle::current();
+    ///
+    /// domain.stream(rt)
+    ///     .from_stream(futures_util::stream::empty())
+    ///     .into(
+    ///         |d, s: StreamStatus<Vec<String>>| d.tokens = s,
+    ///         Vec::new(),
+    ///         |buf, token: String| buf.push(token),
+    ///     )
+    ///     .go();
+    /// # }
+    /// ```
+    pub fn stream(&self, rt: tokio::runtime::Handle) -> crate::stream::StreamExecutor<D> {
+        crate::stream::StreamExecutor {
+            domain: self.clone(),
+            rt,
+        }
+    }
 }
 
 /// A handle that writes results back into [`SharedDomainData`].

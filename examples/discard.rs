@@ -18,11 +18,11 @@ static DISCARD_COUNT: AtomicUsize = AtomicUsize::new(0);
 struct Add(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for Add {
+impl Command<()> for Add {
     type Output = i32;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -31,11 +31,11 @@ impl Command<Services> for Add {
 struct Log(String);
 
 #[async_trait::async_trait]
-impl Command<Services> for Log {
+impl Command<()> for Log {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         DISCARD_COUNT.fetch_add(1, Ordering::SeqCst);
         Ok(self.0)
     }
@@ -45,11 +45,11 @@ impl Command<Services> for Log {
 struct Notify(String);
 
 #[async_trait::async_trait]
-impl Command<Services> for Notify {
+impl Command<()> for Notify {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         DISCARD_COUNT.fetch_add(1, Ordering::SeqCst);
         Ok(self.0)
     }
@@ -58,8 +58,6 @@ impl Command<Services> for Notify {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
 
     let (domain, write_handle) = SharedDomainData::with_coalesce(
         AppData::default(),
@@ -69,7 +67,7 @@ async fn main() {
 
     // Mixed chain: exec → exec_discard → exec_discard → exec
     // The discard commands still execute; their output is simply thrown away
-    let handle = domain.bind(&ctx)
+    let handle = domain.bind((), rt.clone())
         .exec(Add(10), |d, v: &i32| d.total += *v)
         .exec_discard(Log("checkpoint reached".into()))
         .exec_discard(Notify("user@host".into()))

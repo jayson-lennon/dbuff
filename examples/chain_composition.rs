@@ -37,11 +37,11 @@ struct CmdError;
 struct FetchUser(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchUser {
+impl Command<()> for FetchUser {
     type Output = i32;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -49,11 +49,11 @@ impl Command<Services> for FetchUser {
 struct FetchPosts(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchPosts {
+impl Command<()> for FetchPosts {
     type Output = usize;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0 as usize * 10)
     }
 }
@@ -61,11 +61,11 @@ impl Command<Services> for FetchPosts {
 struct FetchComments(usize);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchComments {
+impl Command<()> for FetchComments {
     type Output = usize;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0 * 5)
     }
 }
@@ -73,11 +73,11 @@ impl Command<Services> for FetchComments {
 struct Log(String);
 
 #[async_trait::async_trait]
-impl Command<Services> for Log {
+impl Command<()> for Log {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -85,8 +85,7 @@ impl Command<Services> for Log {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
+
 
     let (domain, write_handle) =
         SharedDomainData::with_coalesce(AppData::default(), Duration::from_millis(1));
@@ -98,7 +97,7 @@ async fn main() {
     // FetchUser's output is NOT passed to Log — exec drops the previous output.
     println!("=== Pattern 1: exec → exec (no data flow) ===");
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .exec(Log("user fetched".into()), |d, msg: &String| {
             d.log.push(msg.clone())
@@ -120,7 +119,7 @@ async fn main() {
         d.post_count = 0;
     });
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .then(
             |user_id: &i32| FetchPosts(*user_id),
@@ -147,7 +146,7 @@ async fn main() {
         d.comment_count = 0;
     });
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .then(
             |user_id: &i32| FetchPosts(*user_id),
@@ -179,7 +178,7 @@ async fn main() {
         d.post_count = 0;
     });
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .then(
             |user_id: &i32| FetchPosts(*user_id),

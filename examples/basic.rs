@@ -13,11 +13,11 @@ struct IncrError;
 struct Increment;
 
 #[async_trait::async_trait]
-impl Command<Services> for Increment {
+impl Command<()> for Increment {
     type Output = i32;
     type Error = IncrError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(1)
     }
 }
@@ -25,15 +25,12 @@ impl Command<Services> for Increment {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
-
     let (domain, write_handle) =
         SharedDomainData::with_coalesce(AppData::default(), Duration::from_micros(500));
     tokio::spawn(write_handle.run());
 
     // High-level API: domain-bound executor with inline setter
-    domain.bind(&ctx)
+    domain.bind((), rt.clone())
         .exec(Increment, |d, v: &i32| d.counter += *v)
         .go();
 

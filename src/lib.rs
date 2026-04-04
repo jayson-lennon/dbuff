@@ -5,7 +5,6 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use kanal::{Receiver, Sender, unbounded};
-use wherror::Error;
 
 #[cfg(feature = "error-stack")]
 use error_stack::Report;
@@ -54,30 +53,6 @@ pub enum ControlFlow {
     Break,
 }
 
-#[doc(hidden)]
-#[derive(Debug, Clone, Error)]
-#[error(debug)]
-pub struct FooError;
-
-#[doc(hidden)]
-struct Foo;
-
-#[async_trait]
-impl Command<Services> for Foo {
-    type Output = i32;
-    type Error = FooError;
-
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
-        Ok(42)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Services {
-    /// Handle to the async runtime for spawning tasks.
-    pub rt: tokio::runtime::Handle,
-}
-
 /// A domain command that can be executed asynchronously.
 ///
 /// Implementors return [`Result<Self::Output, Self::Error>`]. The framework
@@ -104,27 +79,19 @@ pub trait OnComplete<T>: Send {
     fn run(self, value: T);
 }
 
-/// Single source of truth for data shared between core and TUI.
+/// A builder for chaining sequential async command executions.
 ///
-/// This is a double-buffered _snapshot_ of domain data.
-///
-/// # Development Notes
-///
-/// All entries should be semantically immutable (ie: use `rpds` crate).
-#[derive(Clone, Default, Debug)]
-pub struct DomainData {
-    /// Example field — replace with real domain state.
-    pub foo_field: i32,
+/// Each command added via [`ExecutionBuilder::new`] or [`then`](ExecutionBuilder::then)
+/// is queued and executed in order when [`go`](ExecutionBuilder::go) is called.
+/// Commands within a chain are guaranteed to run one after another,
+/// with each completing before the next begins.
+pub struct ExecutionBuilder<S> {
+    tasks: Vec<std::pin::Pin<Box<dyn Future<Output = ControlFlow> + Send>>>,
+    services: S,
+    rt: tokio::runtime::Handle,
 }
 
-/// Application-wide context holding services and configuration.
-#[derive(Debug)]
-pub struct SystemCtx {
-    /// Application service container.
-    pub services: Services,
-}
-
-impl SystemCtx {
+impl<S: Clone + Send + Sync + 'static> ExecutionBuilder<S> {
     /// Begin a chained command execution (low-level API).
     ///
     /// Returns an [`ExecutionBuilder`] that can be used to chain additional
@@ -133,16 +100,14 @@ impl SystemCtx {
     ///
     /// Commands in the chain execute sequentially — each completes before
     /// the next begins.
-    ///
-    /// For a more ergonomic API, see [`SharedDomainData::bind`].
-    pub fn execute<C, F>(&self, cmd: C, on_complete: F) -> ExecutionBuilder
+    pub fn new<C, F>(rt: tokio::runtime::Handle, services: S, cmd: C, on_complete: F) -> Self
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         F: OnComplete<Result<C::Output, C::Error>> + Send + 'static,
     {
-        let services = self.services.clone();
+        let services_clone = services.clone();
         let fut = async move {
-            let result = cmd.execute(services).await;
+            let result = cmd.execute(services_clone).await;
             let flow = if result.is_ok() {
                 ControlFlow::Continue
             } else {
@@ -151,25 +116,13 @@ impl SystemCtx {
             on_complete.run(result);
             flow
         };
-        ExecutionBuilder {
+        Self {
             tasks: vec![Box::pin(fut)],
-            services: self.services.clone(),
+            services,
+            rt,
         }
     }
-}
 
-/// A builder for chaining sequential async command executions.
-///
-/// Each command added via [`SystemCtx::execute`] or [`then`](ExecutionBuilder::then)
-/// is queued and executed in order when [`go`](ExecutionBuilder::go) is called.
-/// Commands within a chain are guaranteed to run one after another,
-/// with each completing before the next begins.
-pub struct ExecutionBuilder {
-    tasks: Vec<std::pin::Pin<Box<dyn Future<Output = ControlFlow> + Send>>>,
-    services: Services,
-}
-
-impl ExecutionBuilder {
     /// Append a command to the execution chain.
     ///
     /// The command will execute after all previously added commands
@@ -177,7 +130,7 @@ impl ExecutionBuilder {
     #[must_use = "the builder must be consumed with `.go()` to spawn execution"]
     pub fn then<C, F>(mut self, cmd: C, on_complete: F) -> Self
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         F: OnComplete<Result<C::Output, C::Error>> + Send + 'static,
     {
         let services = self.services.clone();
@@ -202,7 +155,7 @@ impl ExecutionBuilder {
     /// [`ControlFlow`] — [`Break`](ControlFlow::Break) if any command short-circuited,
     /// otherwise [`Continue`](ControlFlow::Continue).
     pub fn go(self) -> tokio::task::JoinHandle<ControlFlow> {
-        self.services.rt.spawn(async move {
+        self.rt.spawn(async move {
             for task in self.tasks {
                 if task.await == ControlFlow::Break {
                     return ControlFlow::Break;
@@ -231,7 +184,7 @@ impl ExecutionBuilder {
 ///
 /// ```ignore
 /// // Start a chain
-/// domain.bind(&ctx)
+/// domain.bind(services, rt)
 ///     // Add commands — each runs after the previous completes
 ///     .exec(FetchUser(1), |d, user: &User| d.current_user = user.clone())
 ///     .then(|user: &User| FetchPosts(user.id), |d, posts: &Vec<Post>| d.posts = posts.clone())
@@ -243,16 +196,18 @@ impl ExecutionBuilder {
 /// # Type parameters
 ///
 /// - `D`: The domain data type.
-pub struct DomainExecutor<D> {
+/// - `S`: The services type.
+pub struct DomainExecutor<D, S> {
     domain: SharedDomainData<D>,
-    services: Services,
+    services: S,
+    rt: tokio::runtime::Handle,
     #[cfg(feature = "error-stack")]
     error_handler: Option<Arc<dyn Fn(Report<BoxError>, &mut D) + Send + Sync>>,
     #[cfg(not(feature = "error-stack"))]
     error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>,
 }
 
-impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
+impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
     /// Set a chain-level error callback.
     ///
     /// When any command in the chain returns `Err`, this callback is invoked
@@ -296,9 +251,9 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
         self,
         cmd: C,
         setter: impl Fn(&mut D, &C::Output) + Send + Sync + 'static,
-    ) -> DomainChain<D, C::Output>
+    ) -> DomainChain<D, C::Output, S>
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         C::Output: Clone + Send + 'static,
         C::Error: std::error::Error + Send + Sync + 'static,
     {
@@ -334,6 +289,7 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
             future,
             domain: self.domain.clone(),
             services: self.services.clone(),
+            rt: self.rt.clone(),
             error_handler: self.error_handler,
         }
     }
@@ -346,9 +302,9 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
     ///
     /// Returns a [`DomainChain`] with output type `()` that can still be extended
     /// with more commands.
-    pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, ()>
+    pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, (), S>
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         C::Error: std::error::Error + Send + Sync + 'static,
     {
         let services = self.services.clone();
@@ -377,6 +333,7 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
             future,
             domain: self.domain.clone(),
             services: self.services.clone(),
+            rt: self.rt.clone(),
             error_handler: self.error_handler,
         }
     }
@@ -403,17 +360,19 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
 ///
 /// - `D`: The domain data type.
 /// - `T`: The output type of the last command in the chain.
-pub struct DomainChain<D, T> {
+/// - `S`: The services type.
+pub struct DomainChain<D, T, S> {
     future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send + 'static>>,
     domain: SharedDomainData<D>,
-    services: Services,
+    services: S,
+    rt: tokio::runtime::Handle,
     #[cfg(feature = "error-stack")]
     error_handler: Option<Arc<dyn Fn(Report<BoxError>, &mut D) + Send + Sync>>,
     #[cfg(not(feature = "error-stack"))]
     error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>,
 }
 
-impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
+impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
     /// Execute a command independently, ignoring the previous output.
     ///
     /// This command runs **after** the previous command completes. The previous
@@ -426,9 +385,9 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
         self,
         cmd: C,
         setter: impl Fn(&mut D, &C::Output) + Send + Sync + 'static,
-    ) -> DomainChain<D, C::Output>
+    ) -> DomainChain<D, C::Output, S>
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         C::Output: Clone + Send + 'static,
         C::Error: std::error::Error + Send + Sync + 'static,
     {
@@ -467,6 +426,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
             future,
             domain: self.domain.clone(),
             services: self.services.clone(),
+            rt: self.rt.clone(),
             error_handler: self.error_handler,
         }
     }
@@ -477,9 +437,9 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
     /// is thrown away — no setter is needed.
     ///
     /// Returns a chain with output type `()`.
-    pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, ()>
+    pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, (), S>
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         C::Error: std::error::Error + Send + Sync + 'static,
     {
         let services = self.services.clone();
@@ -511,6 +471,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
             future,
             domain: self.domain.clone(),
             services: self.services.clone(),
+            rt: self.rt.clone(),
             error_handler: self.error_handler,
         }
     }
@@ -535,9 +496,9 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
         self,
         factory: F,
         setter: impl Fn(&mut D, &C::Output) + Send + Sync + 'static,
-    ) -> DomainChain<D, C::Output>
+    ) -> DomainChain<D, C::Output, S>
     where
-        C: Command<Services> + 'static,
+        C: Command<S> + 'static,
         C::Output: Clone + Send + 'static,
         C::Error: std::error::Error + Send + Sync + 'static,
         F: FnOnce(&T) -> C + Send + 'static,
@@ -579,6 +540,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
             future,
             domain: self.domain.clone(),
             services: self.services.clone(),
+            rt: self.rt.clone(),
             error_handler: self.error_handler,
         }
     }
@@ -591,7 +553,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
     /// [`ControlFlow::Break`] if any command failed (short-circuit).
     #[must_use = "the chain must be consumed with `.go()` to spawn execution"]
     pub fn go(self) -> tokio::task::JoinHandle<ControlFlow> {
-        self.services.rt.spawn(async move {
+        self.rt.spawn(async move {
             if self.future.await.is_some() {
                 ControlFlow::Continue
             } else {
@@ -605,19 +567,20 @@ macro_rules! impl_parallel {
     ($n:tt; $($cmd:ident, $setter:ident, $idx:tt),+ $(,)?) => {
         paste::paste! {
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
+            impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
                 pub fn [<exec_parallel_ $n>]<$($cmd, $setter),+>(
                     self,
                     $($cmd: ($cmd, $setter)),+
-                ) -> DomainChain<D, ()>
+                ) -> DomainChain<D, (), S>
                 where
-                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd: Command<S> + 'static,)+
                     $($cmd::Output: Clone + Send + 'static,)+
                     $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
                     $($setter: Fn(&mut D, &$cmd::Output) + Send + Sync + 'static,)+
                 {
                     let domain = self.domain.clone();
                     let services = self.services.clone();
+                    let rt = self.rt.clone();
                     let err_handler = self.error_handler.clone();
 
                     $(
@@ -625,6 +588,7 @@ macro_rules! impl_parallel {
                         let $setter = Arc::new($setter);
                         let [<domain_ $idx>] = domain.clone();
                         let [<services_ $idx>] = services.clone();
+                        let _ = rt.clone();
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
@@ -660,25 +624,27 @@ macro_rules! impl_parallel {
                         future,
                         domain: self.domain.clone(),
                         services: self.services.clone(),
+                        rt: self.rt.clone(),
                         error_handler: self.error_handler,
                     }
                 }
             }
 
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
+            impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
                 pub fn [<exec_parallel_ $n>]<$($cmd, $setter),+>(
                     self,
                     $($cmd: ($cmd, $setter)),+
-                ) -> DomainChain<D, ()>
+                ) -> DomainChain<D, (), S>
                 where
-                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd: Command<S> + 'static,)+
                     $($cmd::Output: Clone + Send + 'static,)+
                     $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
                     $($setter: Fn(&mut D, &$cmd::Output) + Send + Sync + 'static,)+
                 {
                     let domain = self.domain.clone();
                     let services = self.services.clone();
+                    let rt = self.rt.clone();
                     let err_handler = self.error_handler.clone();
                     let prev = self.future;
 
@@ -687,6 +653,7 @@ macro_rules! impl_parallel {
                         let $setter = Arc::new($setter);
                         let [<domain_ $idx>] = domain.clone();
                         let [<services_ $idx>] = services.clone();
+                        let _ = rt.clone();
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
@@ -725,28 +692,31 @@ macro_rules! impl_parallel {
                         future,
                         domain: self.domain.clone(),
                         services: self.services.clone(),
+                        rt: self.rt.clone(),
                         error_handler: self.error_handler,
                     }
                 }
             }
 
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
+            impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
                 pub fn [<exec_parallel_discard_ $n>]<$($cmd),+>(
                     self,
                     $($cmd: $cmd),+
-                ) -> DomainChain<D, ()>
+                ) -> DomainChain<D, (), S>
                 where
-                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd: Command<S> + 'static,)+
                     $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
                 {
                     let domain = self.domain.clone();
                     let services = self.services.clone();
+                    let rt = self.rt.clone();
                     let err_handler = self.error_handler.clone();
 
                     $(
                         let [<domain_ $idx>] = domain.clone();
                         let [<services_ $idx>] = services.clone();
+                        let _ = rt.clone();
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
@@ -778,29 +748,32 @@ macro_rules! impl_parallel {
                         future,
                         domain: self.domain.clone(),
                         services: self.services.clone(),
+                        rt: self.rt.clone(),
                         error_handler: self.error_handler,
                     }
                 }
             }
 
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
+            impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
                 pub fn [<exec_parallel_discard_ $n>]<$($cmd),+>(
                     self,
                     $($cmd: $cmd),+
-                ) -> DomainChain<D, ()>
+                ) -> DomainChain<D, (), S>
                 where
-                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd: Command<S> + 'static,)+
                     $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
                 {
                     let domain = self.domain.clone();
                     let services = self.services.clone();
+                    let rt = self.rt.clone();
                     let err_handler = self.error_handler.clone();
                     let prev = self.future;
 
                     $(
                         let [<domain_ $idx>] = domain.clone();
                         let [<services_ $idx>] = services.clone();
+                        let _ = rt.clone();
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
@@ -835,6 +808,7 @@ macro_rules! impl_parallel {
                         future,
                         domain: self.domain.clone(),
                         services: self.services.clone(),
+                        rt: self.rt.clone(),
                         error_handler: self.error_handler,
                     }
                 }
@@ -847,11 +821,6 @@ impl_parallel!(2; C0, S0, 0, C1, S1, 1);
 impl_parallel!(3; C0, S0, 0, C1, S1, 1, C2, S2, 2);
 impl_parallel!(4; C0, S0, 0, C1, S1, 1, C2, S2, 2, C3, S3, 3);
 impl_parallel!(5; C0, S0, 0, C1, S1, 1, C2, S2, 2, C3, S3, 3, C4, S4, 4);
-
-/// Error type for system context initialization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error(debug)]
-pub struct SystemCtxError;
 
 /// Handle to the write side of a [`SharedDomainData`] double buffer.
 ///
@@ -1047,15 +1016,19 @@ impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
     /// # Example
     ///
     /// ```ignore
-    /// domain.bind(&ctx)
+    /// domain.bind(services, rt)
     ///     .exec(Add(10), |d, v: &i32| d.total += *v)
     ///     .exec(Add(20), |d, v: &i32| d.total += *v)
     ///     .go();
     /// ```
-    pub fn bind(&self, ctx: &SystemCtx) -> DomainExecutor<D> {
+    pub fn bind<S>(&self, services: S, rt: tokio::runtime::Handle) -> DomainExecutor<D, S>
+    where
+        S: Clone + Send + 'static,
+    {
         DomainExecutor {
             domain: self.clone(),
-            services: ctx.services.clone(),
+            services,
+            rt,
             error_handler: None,
         }
     }
@@ -1087,30 +1060,4 @@ impl<D: Send + 'static, T: Send + 'static> OnComplete<T> for DomainHandler<D, T>
         });
         let _ = self.write_tx.send(update);
     }
-}
-
-#[doc(hidden)]
-fn example_usage() {
-    let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
-    let services = Services {
-        rt: rt.handle().clone(),
-    };
-    let ctx = SystemCtx { services };
-    let (domain, write_handle) =
-        SharedDomainData::with_coalesce(DomainData::default(), Duration::from_micros(500));
-    rt.spawn(write_handle.run());
-
-    // High-level API: domain-bound executor with inline setter
-    domain
-        .bind(&ctx)
-        .exec(Foo, |d, v: &i32| d.foo_field += *v)
-        .go();
-
-    // Low-level API: explicit handler (still available)
-    let handler = domain.handler(|data, result: Result<i32, FooError>| {
-        if let Ok(output) = result {
-            data.foo_field += output;
-        }
-    });
-    ctx.execute(Foo, handler).go();
 }

@@ -14,11 +14,11 @@ struct CmdError;
 struct Add(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for Add {
+impl Command<()> for Add {
     type Output = i32;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -26,11 +26,11 @@ impl Command<Services> for Add {
 struct Log(String);
 
 #[async_trait::async_trait]
-impl Command<Services> for Log {
+impl Command<()> for Log {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -38,9 +38,6 @@ impl Command<Services> for Log {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
-
     let (domain, write_handle) = SharedDomainData::with_coalesce(
         AppData::default(),
         Duration::from_millis(1),
@@ -49,7 +46,7 @@ async fn main() {
 
     // Chain: Add(10) → Add(20) → Log("done") → Add(5)
     // All four updates arrive within the coalesce window → single batch
-    let handle = domain.bind(&ctx)
+    let handle = domain.bind((), rt.clone())
         .exec(Add(10), |d, v: &i32| d.total += *v)
         .exec(Add(20), |d, v: &i32| d.total += *v)
         .exec(Log("done".into()), |d, msg: &String| d.log.push(msg.clone()))

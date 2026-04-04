@@ -12,11 +12,11 @@ struct AppData {
 struct Add(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for Add {
+impl Command<()> for Add {
     type Output = i32;
     type Error = FailError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -28,11 +28,11 @@ struct FailError;
 struct Fail;
 
 #[async_trait::async_trait]
-impl Command<Services> for Fail {
+impl Command<()> for Fail {
     type Output = ();
     type Error = FailError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Err(FailError)
     }
 }
@@ -40,8 +40,6 @@ impl Command<Services> for Fail {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
 
     let (domain, write_handle) = SharedDomainData::with_coalesce(
         AppData::default(),
@@ -54,7 +52,7 @@ async fn main() {
 
     // Chain: Add(10) → Add(20) → Fail → Add(5)
     // Fail causes short-circuit, so Add(5) is skipped
-    let handle = domain.bind(&ctx)
+    let handle = domain.bind((), rt.clone())
         .on_error(move |err, d| {
             flag.store(true, Ordering::SeqCst);
             d.error_log.push(format!("{err}"));

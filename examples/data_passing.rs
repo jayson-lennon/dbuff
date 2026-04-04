@@ -16,11 +16,11 @@ struct CmdError;
 struct FetchUser(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchUser {
+impl Command<()> for FetchUser {
     type Output = i32;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -29,11 +29,11 @@ impl Command<Services> for FetchUser {
 struct FetchPosts(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchPosts {
+impl Command<()> for FetchPosts {
     type Output = usize;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0 as usize * 10)
     }
 }
@@ -42,11 +42,11 @@ impl Command<Services> for FetchPosts {
 struct Log(String);
 
 #[async_trait::async_trait]
-impl Command<Services> for Log {
+impl Command<()> for Log {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -54,9 +54,6 @@ impl Command<Services> for Log {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
-
     let (domain, write_handle) =
         SharedDomainData::with_coalesce(AppData::default(), Duration::from_millis(1));
     tokio::spawn(write_handle.run());
@@ -66,7 +63,7 @@ async fn main() {
     // 2. then_with: uses user_id to FetchPosts(42) → gets 420 posts
     // 3. exec: independent Log command
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .then(
             |user_id: &i32| FetchPosts(*user_id),

@@ -20,11 +20,11 @@ struct CmdError;
 struct FetchUser(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchUser {
+impl Command<()> for FetchUser {
     type Output = i32;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -32,11 +32,11 @@ impl Command<Services> for FetchUser {
 struct FetchPosts(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchPosts {
+impl Command<()> for FetchPosts {
     type Output = Vec<String>;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok((0..self.0).map(|i| format!("post_{}", i)).collect())
     }
 }
@@ -44,11 +44,11 @@ impl Command<Services> for FetchPosts {
 struct FetchComments(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchComments {
+impl Command<()> for FetchComments {
     type Output = Vec<String>;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok((0..self.0).map(|i| format!("comment_{}", i)).collect())
     }
 }
@@ -56,11 +56,11 @@ impl Command<Services> for FetchComments {
 struct FetchTags(i32);
 
 #[async_trait::async_trait]
-impl Command<Services> for FetchTags {
+impl Command<()> for FetchTags {
     type Output = Vec<String>;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok((0..self.0).map(|i| format!("tag_{}", i)).collect())
     }
 }
@@ -68,11 +68,11 @@ impl Command<Services> for FetchTags {
 struct Log(String);
 
 #[async_trait::async_trait]
-impl Command<Services> for Log {
+impl Command<()> for Log {
     type Output = String;
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Ok(self.0)
     }
 }
@@ -80,11 +80,11 @@ impl Command<Services> for Log {
 struct Fail;
 
 #[async_trait::async_trait]
-impl Command<Services> for Fail {
+impl Command<()> for Fail {
     type Output = ();
     type Error = CmdError;
 
-    async fn execute(self, _: Services) -> Result<Self::Output, Self::Error> {
+    async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         Err(CmdError)
     }
 }
@@ -92,8 +92,6 @@ impl Command<Services> for Fail {
 #[tokio::main]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
-    let services = Services { rt: rt.clone() };
-    let ctx = SystemCtx { services };
 
     let (domain, write_handle) =
         SharedDomainData::with_coalesce(AppData::default(), Duration::from_millis(1));
@@ -102,7 +100,7 @@ async fn main() {
     // -- Pattern 1: Basic parallel (2 commands) --
     println!("=== Pattern 1: Basic parallel (2 commands) ===");
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec_parallel_2(
             (FetchPosts(3), |d, p: &Vec<String>| d.posts = p.clone()),
             (FetchComments(5), |d, c: &Vec<String>| d.comments = c.clone()),
@@ -125,7 +123,7 @@ async fn main() {
         d.tags.clear();
     });
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec_parallel_3(
             (FetchPosts(2), |d, p: &Vec<String>| d.posts = p.clone()),
             (FetchComments(3), |d, c: &Vec<String>| d.comments = c.clone()),
@@ -151,7 +149,7 @@ async fn main() {
         d.log.clear();
     });
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .exec_parallel_2(
             (FetchPosts(2), |d, p: &Vec<String>| d.posts = p.clone()),
@@ -184,7 +182,7 @@ async fn main() {
     let error_called = Arc::new(AtomicBool::new(false));
     let flag = error_called.clone();
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .on_error(move |err, d| {
             flag.store(true, Ordering::SeqCst);
             d.error_log.push(format!("{err}"));
@@ -208,7 +206,7 @@ async fn main() {
     println!("=== Pattern 5: exec_parallel_discard ===");
     domain.modify(|d| d.log.clear());
     let handle = domain
-        .bind(&ctx)
+        .bind((), rt.clone())
         .exec_parallel_discard_2(
             Log("side effect 1".into()),
             Log("side effect 2".into()),

@@ -1,0 +1,247 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use kanal::{Receiver, Sender, unbounded};
+
+use crate::command::OnComplete;
+
+/// Handle to the write side of a [`SharedDomainData`] double buffer.
+///
+/// Returned by [`SharedDomainData::new`] or [`SharedDomainData::with_coalesce`].
+/// Must be spawned as a tokio task via [`run`](DomainWriteHandle::run) at startup
+/// to process pending updates.
+///
+/// The write task exits automatically when all [`SharedDomainData`] clones are
+/// dropped (the underlying channel closes).
+///
+/// # Batching
+///
+/// Updates are coalesced into batches to minimize cloning and `ArcSwap` store
+/// operations. After the first update arrives, the task drains any
+/// immediately-available updates, waits for the configured coalesce interval,
+/// drains again, then applies the entire batch in a single clone → apply → store
+/// cycle.
+pub struct DomainWriteHandle<D> {
+    swap: Arc<ArcSwap<D>>,
+    rx: Receiver<Box<dyn FnOnce(&mut D) + Send>>,
+    coalesce_interval: Duration,
+}
+
+impl<D: Clone + Send + 'static> DomainWriteHandle<D> {
+    /// Run the write loop until the channel closes.
+    ///
+    /// Spawn this as a tokio task: `tokio::spawn(write_handle.run())`.
+    ///
+    /// Each iteration:
+    /// 1. Awaits the first pending update (blocks).
+    /// 2. Drains all immediately-available updates (non-blocking).
+    /// 3. Sleeps for the [`coalesce_interval`](SharedDomainData::with_coalesce).
+    /// 4. Drains again for any stragglers.
+    /// 5. Clones the current data **once**, applies all closures, stores **once**.
+    ///
+    /// The loop exits when all [`SharedDomainData`] senders are dropped.
+    pub async fn run(self) {
+        loop {
+            let first = match self.rx.as_async().recv().await {
+                Ok(update) => update,
+                Err(_) => return,
+            };
+
+            let mut batch: Vec<Box<dyn FnOnce(&mut D) + Send>> = vec![first];
+
+            while let Ok(Some(update)) = self.rx.try_recv() {
+                batch.push(update);
+            }
+
+            tokio::time::sleep(self.coalesce_interval).await;
+
+            while let Ok(Some(update)) = self.rx.try_recv() {
+                batch.push(update);
+            }
+
+            let current = self.swap.load();
+            let mut new_data = (**current).clone();
+            drop(current);
+            for update in batch {
+                update(&mut new_data);
+            }
+            self.swap.store(Arc::new(new_data));
+        }
+    }
+}
+
+/// Lock-free, double-buffered shared state with batched writes.
+///
+/// Reads via [`read`](SharedDomainData::read) are instantaneous — they return
+/// a guard that dereferences to `&D` without acquiring any lock.
+///
+/// Writes go through an unbounded channel to a dedicated async task
+/// ([`DomainWriteHandle`]) that batches and applies them. This means
+/// [`modify`](SharedDomainData::modify), [`handler`](SharedDomainData::handler),
+/// and [`handler_noop`](SharedDomainData::handler_noop) are non-blocking and
+/// safe to call from sync contexts.
+///
+/// # Type parameters
+///
+/// - `D`: The domain data type. Must be `Clone` (the write task clones before
+///   applying updates) and `Send + 'static` (sent across the channel).
+///
+/// # Example
+///
+/// ```
+/// use dbuff::*;
+/// use std::time::Duration;
+///
+/// #[derive(Clone, Default)]
+/// struct MyData { count: i32 }
+///
+/// # async fn example() {
+/// let (domain, write_handle) = SharedDomainData::new(MyData::default());
+/// tokio::spawn(write_handle.run());
+///
+/// domain.modify(|data| data.count += 1);
+///
+/// tokio::time::sleep(Duration::from_millis(1)).await;
+/// assert_eq!(domain.read().count, 1);
+/// # }
+/// ```
+pub struct SharedDomainData<D> {
+    swap: Arc<ArcSwap<D>>,
+    write_tx: Sender<Box<dyn FnOnce(&mut D) + Send>>,
+}
+
+impl<D: Clone> Clone for SharedDomainData<D> {
+    fn clone(&self) -> Self {
+        Self {
+            swap: self.swap.clone(),
+            write_tx: self.write_tx.clone(),
+        }
+    }
+}
+
+impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
+    /// Create a new shared data instance with the default 500µs coalesce interval.
+    ///
+    /// Returns the data handle and a [`DomainWriteHandle`] that must be spawned
+    /// as a tokio task. See [`with_coalesce`](Self::with_coalesce) for a
+    /// configurable interval.
+    pub fn new(initial: D) -> (Self, DomainWriteHandle<D>) {
+        Self::with_coalesce(initial, Duration::from_micros(500))
+    }
+
+    /// Create a new shared data instance with a custom coalesce interval.
+    ///
+    /// `coalesce_interval` controls how long the write task waits after the
+    /// first update arrives before applying the batch. Shorter intervals
+    /// reduce latency; longer intervals improve throughput by coalescing
+    /// more updates into a single clone+store cycle.
+    ///
+    /// Returns the data handle and a [`DomainWriteHandle`] that must be spawned
+    /// as a tokio task.
+    pub fn with_coalesce(initial: D, coalesce_interval: Duration) -> (Self, DomainWriteHandle<D>) {
+        let (tx, rx) = unbounded();
+        let swap = Arc::new(ArcSwap::from_pointee(initial));
+        (
+            Self {
+                swap: swap.clone(),
+                write_tx: tx,
+            },
+            DomainWriteHandle {
+                swap,
+                rx,
+                coalesce_interval,
+            },
+        )
+    }
+
+    /// Read the current snapshot of domain data.
+    ///
+    /// Returns an [`arc_swap::Guard`] that dereferences to `&D`. The guard
+    /// is valid until the next write is applied. Reads are lock-free.
+    pub fn read(&self) -> arc_swap::Guard<Arc<D>> {
+        self.swap.load()
+    }
+
+    /// Enqueue an arbitrary mutation to be applied by the write task.
+    ///
+    /// The closure `f` receives `&mut D` and is executed asynchronously on the
+    /// write task. This method is non-blocking — it sends the closure over
+    /// the channel and returns immediately.
+    ///
+    /// The mutation will be batched with other pending updates within the
+    /// coalesce window.
+    pub fn modify(&self, f: impl FnOnce(&mut D) + Send + 'static) {
+        let _ = self.write_tx.send(Box::new(f));
+    }
+
+    pub fn handler<T>(
+        &self,
+        setter: impl Fn(&mut D, T) + Send + Sync + 'static,
+    ) -> DomainHandler<D, T> {
+        DomainHandler {
+            write_tx: self.write_tx.clone(),
+            setter: Arc::new(setter),
+        }
+    }
+
+    pub fn handler_noop<T>(&self) -> DomainHandler<D, T>
+    where
+        T: Send + 'static,
+    {
+        self.handler(|_, _| {})
+    }
+
+    /// Create a domain-bound executor for ergonomic command chaining.
+    ///
+    /// Returns a [`DomainExecutor`] that has the domain pre-bound, so commands
+    /// can be added with inline setters without pre-creating or cloning handlers.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// domain.bind(services, rt)
+    ///     .exec(Add(10), |d, v: &i32| d.total += *v)
+    ///     .exec(Add(20), |d, v: &i32| d.total += *v)
+    ///     .go();
+    /// ```
+    pub fn bind<S>(&self, services: S, rt: tokio::runtime::Handle) -> crate::executor::DomainExecutor<D, S>
+    where
+        S: Clone + Send + 'static,
+    {
+        crate::executor::DomainExecutor {
+            domain: self.clone(),
+            services,
+            rt,
+            error_handler: None,
+        }
+    }
+}
+
+/// A handle that writes results back into [`SharedDomainData`].
+///
+/// Holds a reference to the shared data and a setter closure that determines
+/// which field receives the completed value.
+pub struct DomainHandler<D, T> {
+    write_tx: Sender<Box<dyn FnOnce(&mut D) + Send>>,
+    setter: Arc<dyn Fn(&mut D, T) + Send + Sync>,
+}
+
+impl<D, T> Clone for DomainHandler<D, T> {
+    fn clone(&self) -> Self {
+        Self {
+            write_tx: self.write_tx.clone(),
+            setter: self.setter.clone(),
+        }
+    }
+}
+
+impl<D: Send + 'static, T: Send + 'static> OnComplete<T> for DomainHandler<D, T> {
+    fn run(self, value: T) {
+        let setter = self.setter;
+        let update: Box<dyn FnOnce(&mut D) + Send> = Box::new(move |data: &mut D| {
+            setter(data, value);
+        });
+        let _ = self.write_tx.send(update);
+    }
+}

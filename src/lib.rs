@@ -601,6 +601,253 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
     }
 }
 
+macro_rules! impl_parallel {
+    ($n:tt; $($cmd:ident, $setter:ident, $idx:tt),+ $(,)?) => {
+        paste::paste! {
+            #[allow(non_snake_case)]
+            impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
+                pub fn [<exec_parallel_ $n>]<$($cmd, $setter),+>(
+                    self,
+                    $($cmd: ($cmd, $setter)),+
+                ) -> DomainChain<D, ()>
+                where
+                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd::Output: Clone + Send + 'static,)+
+                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                    $($setter: Fn(&mut D, &$cmd::Output) + Send + Sync + 'static,)+
+                {
+                    let domain = self.domain.clone();
+                    let services = self.services.clone();
+                    let err_handler = self.error_handler.clone();
+
+                    $(
+                        let ($cmd, $setter) = $cmd;
+                        let $setter = Arc::new($setter);
+                        let [<domain_ $idx>] = domain.clone();
+                        let [<services_ $idx>] = services.clone();
+                        let [<err_handler_ $idx>] = err_handler.clone();
+                    )+
+
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                        Box::pin(async move {
+                            let results = tokio::join!(
+                                $(
+                                    async move {
+                                        match $cmd.execute([<services_ $idx>]).await {
+                                            Ok(output) => {
+                                                let o = output.clone();
+                                                [<domain_ $idx>].modify(move |d| $setter(d, &o));
+                                                true
+                                            }
+                                            Err(e) => {
+                                                if let Some(h) = &[<err_handler_ $idx>] {
+                                                    let h = h.clone();
+                                                    #[cfg(feature = "error-stack")]
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    #[cfg(not(feature = "error-stack"))]
+                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                }
+                                                false
+                                            }
+                                        }
+                                    },
+                                )+
+                            );
+                            if $(results.$idx)&&+ { Some(()) } else { None }
+                        });
+
+                    DomainChain {
+                        future,
+                        domain: self.domain.clone(),
+                        services: self.services.clone(),
+                        error_handler: self.error_handler,
+                    }
+                }
+            }
+
+            #[allow(non_snake_case)]
+            impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
+                pub fn [<exec_parallel_ $n>]<$($cmd, $setter),+>(
+                    self,
+                    $($cmd: ($cmd, $setter)),+
+                ) -> DomainChain<D, ()>
+                where
+                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd::Output: Clone + Send + 'static,)+
+                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                    $($setter: Fn(&mut D, &$cmd::Output) + Send + Sync + 'static,)+
+                {
+                    let domain = self.domain.clone();
+                    let services = self.services.clone();
+                    let err_handler = self.error_handler.clone();
+                    let prev = self.future;
+
+                    $(
+                        let ($cmd, $setter) = $cmd;
+                        let $setter = Arc::new($setter);
+                        let [<domain_ $idx>] = domain.clone();
+                        let [<services_ $idx>] = services.clone();
+                        let [<err_handler_ $idx>] = err_handler.clone();
+                    )+
+
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                        Box::pin(async move {
+                            if prev.await.is_none() {
+                                return None;
+                            }
+                            let results = tokio::join!(
+                                $(
+                                    async move {
+                                        match $cmd.execute([<services_ $idx>]).await {
+                                            Ok(output) => {
+                                                let o = output.clone();
+                                                [<domain_ $idx>].modify(move |d| $setter(d, &o));
+                                                true
+                                            }
+                                            Err(e) => {
+                                                if let Some(h) = &[<err_handler_ $idx>] {
+                                                    let h = h.clone();
+                                                    #[cfg(feature = "error-stack")]
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    #[cfg(not(feature = "error-stack"))]
+                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                }
+                                                false
+                                            }
+                                        }
+                                    },
+                                )+
+                            );
+                            if $(results.$idx)&&+ { Some(()) } else { None }
+                        });
+
+                    DomainChain {
+                        future,
+                        domain: self.domain.clone(),
+                        services: self.services.clone(),
+                        error_handler: self.error_handler,
+                    }
+                }
+            }
+
+            #[allow(non_snake_case)]
+            impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
+                pub fn [<exec_parallel_discard_ $n>]<$($cmd),+>(
+                    self,
+                    $($cmd: $cmd),+
+                ) -> DomainChain<D, ()>
+                where
+                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                {
+                    let domain = self.domain.clone();
+                    let services = self.services.clone();
+                    let err_handler = self.error_handler.clone();
+
+                    $(
+                        let [<domain_ $idx>] = domain.clone();
+                        let [<services_ $idx>] = services.clone();
+                        let [<err_handler_ $idx>] = err_handler.clone();
+                    )+
+
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                        Box::pin(async move {
+                            let results = tokio::join!(
+                                $(
+                                    async move {
+                                        match $cmd.execute([<services_ $idx>]).await {
+                                            Ok(_) => true,
+                                            Err(e) => {
+                                                if let Some(h) = &[<err_handler_ $idx>] {
+                                                    let h = h.clone();
+                                                    #[cfg(feature = "error-stack")]
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    #[cfg(not(feature = "error-stack"))]
+                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                }
+                                                false
+                                            }
+                                        }
+                                    },
+                                )+
+                            );
+                            if $(results.$idx)&&+ { Some(()) } else { None }
+                        });
+
+                    DomainChain {
+                        future,
+                        domain: self.domain.clone(),
+                        services: self.services.clone(),
+                        error_handler: self.error_handler,
+                    }
+                }
+            }
+
+            #[allow(non_snake_case)]
+            impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
+                pub fn [<exec_parallel_discard_ $n>]<$($cmd),+>(
+                    self,
+                    $($cmd: $cmd),+
+                ) -> DomainChain<D, ()>
+                where
+                    $($cmd: Command<Services> + 'static,)+
+                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                {
+                    let domain = self.domain.clone();
+                    let services = self.services.clone();
+                    let err_handler = self.error_handler.clone();
+                    let prev = self.future;
+
+                    $(
+                        let [<domain_ $idx>] = domain.clone();
+                        let [<services_ $idx>] = services.clone();
+                        let [<err_handler_ $idx>] = err_handler.clone();
+                    )+
+
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                        Box::pin(async move {
+                            if prev.await.is_none() {
+                                return None;
+                            }
+                            let results = tokio::join!(
+                                $(
+                                    async move {
+                                        match $cmd.execute([<services_ $idx>]).await {
+                                            Ok(_) => true,
+                                            Err(e) => {
+                                                if let Some(h) = &[<err_handler_ $idx>] {
+                                                    let h = h.clone();
+                                                    #[cfg(feature = "error-stack")]
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    #[cfg(not(feature = "error-stack"))]
+                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                }
+                                                false
+                                            }
+                                        }
+                                    },
+                                )+
+                            );
+                            if $(results.$idx)&&+ { Some(()) } else { None }
+                        });
+
+                    DomainChain {
+                        future,
+                        domain: self.domain.clone(),
+                        services: self.services.clone(),
+                        error_handler: self.error_handler,
+                    }
+                }
+            }
+        }
+    };
+}
+
+impl_parallel!(2; C0, S0, 0, C1, S1, 1);
+impl_parallel!(3; C0, S0, 0, C1, S1, 1, C2, S2, 2);
+impl_parallel!(4; C0, S0, 0, C1, S1, 1, C2, S2, 2, C3, S3, 3);
+impl_parallel!(5; C0, S0, 0, C1, S1, 1, C2, S2, 2, C3, S3, 3, C4, S4, 4);
+
 /// Error type for system context initialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error(debug)]

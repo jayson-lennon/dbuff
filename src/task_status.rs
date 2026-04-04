@@ -1,3 +1,22 @@
+use std::sync::Arc;
+
+/// A simple string-based error type for [`TaskStatus::Error`].
+struct StringError(String);
+
+impl std::fmt::Display for StringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::fmt::Debug for StringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for StringError {}
+
 /// Lifecycle status for a one-shot async task.
 ///
 /// Track the progress of a command execution through its lifecycle:
@@ -16,9 +35,9 @@
 /// let pending: TaskStatus<String> = TaskStatus::Pending;
 /// assert!(pending.is_pending());
 ///
-/// let err = TaskStatus::<i32>::Error("timeout".into());
+/// let err: TaskStatus<i32> = "timeout".to_string().into();
 /// assert!(err.is_error());
-/// assert_eq!(err.error(), Some("timeout"));
+/// assert_eq!(err.error().unwrap().to_string(), "timeout");
 /// ```
 #[derive(Debug, Clone)]
 pub enum TaskStatus<T> {
@@ -31,7 +50,7 @@ pub enum TaskStatus<T> {
     /// Computation was cancelled.
     Aborted,
     /// Computation failed with an error message.
-    Error(String),
+    Error(Arc<dyn std::error::Error + Send + Sync>),
 }
 
 impl<T> TaskStatus<T> {
@@ -68,10 +87,10 @@ impl<T> TaskStatus<T> {
         }
     }
 
-    /// Returns a reference to the error message, if any.
-    pub fn error(&self) -> Option<&str> {
+    /// Returns a reference to the error, if any.
+    pub fn error(&self) -> Option<&(dyn std::error::Error + Send + Sync)> {
         match self {
-            TaskStatus::Error(msg) => Some(msg),
+            TaskStatus::Error(err) => Some(err.as_ref()),
             _ => None,
         }
     }
@@ -90,10 +109,16 @@ impl<T: PartialEq> PartialEq for TaskStatus<T> {
             (TaskStatus::Pending, TaskStatus::Pending) => true,
             (TaskStatus::Resolved(a), TaskStatus::Resolved(b)) => a == b,
             (TaskStatus::Aborted, TaskStatus::Aborted) => true,
-            (TaskStatus::Error(a), TaskStatus::Error(b)) => a == b,
+            (TaskStatus::Error(a), TaskStatus::Error(b)) => a.to_string() == b.to_string(),
             _ => false,
         }
     }
 }
 
 impl<T: Eq> Eq for TaskStatus<T> {}
+
+impl<T> From<String> for TaskStatus<T> {
+    fn from(msg: String) -> Self {
+        TaskStatus::Error(Arc::new(StringError(msg)))
+    }
+}

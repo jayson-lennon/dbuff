@@ -643,7 +643,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                 }
                 None => {
                     let setter = setter.clone();
-                    domain.modify(move |d| setter(d, TaskStatus::Error("chain error".into())));
+                    domain.modify(move |d| setter(d, "chain error".to_string().into()));
                     None
                 }
             }

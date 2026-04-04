@@ -28,7 +28,14 @@ async fn main() {
         " world".into(),
         "!".into(),
     ];
-    let token_stream = stream::iter(tokens.into_iter().map(Ok::<_, std::io::Error>));
+    let token_stream = stream::unfold((tokens, 0), |(tokens, i)| async move {
+        if i < tokens.len() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Some((Ok::<_, std::io::Error>(tokens[i].clone()), (tokens, i + 1)))
+        } else {
+            None
+        }
+    });
 
     let _token_handle = domain.stream(rt.clone())
         .try_from_stream(token_stream)

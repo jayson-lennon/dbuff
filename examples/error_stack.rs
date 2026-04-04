@@ -49,7 +49,7 @@ impl Command<()> for Fail {
     type Error = Report<FailError>;
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
-        Err(FailError).map_err(Report::from)
+        Err(Report::from(FailError))
     }
 }
 

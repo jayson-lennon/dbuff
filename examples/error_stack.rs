@@ -1,4 +1,4 @@
-use dbuff::{BoxError, *};
+use dbuff::*;
 use error_stack::Report;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +11,17 @@ struct AppData {
 }
 
 struct Add(i32);
+
+#[derive(Debug)]
+struct ChainError;
+
+impl std::fmt::Display for ChainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "chain error")
+    }
+}
+
+impl std::error::Error for ChainError {}
 
 #[derive(Debug, Clone, wherror::Error)]
 #[error(debug)]
@@ -57,9 +68,8 @@ async fn main() {
         .bind((), rt.clone())
         .on_error(move |report, d| {
             flag.store(true, Ordering::SeqCst);
-            let ctx: &BoxError = report.current_context();
-            d.error_log.push(format!("{report}"));
-            d.error_log.push(format!("{ctx:#?}"));
+            let report = report.change_context(ChainError);
+            d.error_log.push(format!("{report:?}"));
         })
         .exec(Add(10), |d, v: &i32| d.total += *v)
         .exec(Add(20), |d, v: &i32| d.total += *v)
@@ -76,7 +86,7 @@ async fn main() {
 
     let guard = domain.read();
     assert_eq!(guard.total, 30);
-    assert_eq!(guard.error_log.len(), 2);
+    assert_eq!(guard.error_log.len(), 1);
     println!("total = {}", guard.total);
     println!("error_log = {:#?}", guard.error_log);
 }

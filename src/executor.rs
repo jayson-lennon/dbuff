@@ -1,3 +1,5 @@
+#![allow(private_bounds)]
+
 use std::sync::Arc;
 
 use crate::command::{Command, ControlFlow};
@@ -6,12 +8,26 @@ use crate::domain::SharedDomainData;
 #[cfg(feature = "error-stack")]
 use crate::error::BoxError;
 #[cfg(feature = "error-stack")]
+use crate::error::DbuffErr;
+#[cfg(feature = "error-stack")]
 use error_stack::Report;
 
 #[cfg(feature = "error-stack")]
-type ErrorHandler<D> = Option<Arc<dyn Fn(error_stack::Report<crate::error::BoxError>, &mut D) + Send + Sync>>;
+type ErrorHandler<D> = Option<Arc<dyn Fn(error_stack::Report<crate::error::DbuffErr>, &mut D) + Send + Sync>>;
 #[cfg(not(feature = "error-stack"))]
 type ErrorHandler<D> = Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>;
+
+#[cfg(feature = "error-stack")]
+#[allow(private_bounds)]
+pub(crate) trait CmdError: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static {}
+#[cfg(feature = "error-stack")]
+impl<T: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static> CmdError for T {}
+
+#[cfg(not(feature = "error-stack"))]
+#[allow(private_bounds)]
+pub(crate) trait CmdError: std::error::Error + Send + Sync + 'static {}
+#[cfg(not(feature = "error-stack"))]
+impl<T: std::error::Error + Send + Sync + 'static> CmdError for T {}
 
 /// A domain-bound executor for chaining commands with ergonomic setters.
 ///
@@ -100,7 +116,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
     #[must_use = "the error handler must be consumed as part of the chain"]
     pub fn on_error(
         mut self,
-        f: impl Fn(Report<BoxError>, &mut D) + Send + Sync + 'static,
+        f: impl Fn(Report<DbuffErr>, &mut D) + Send + Sync + 'static,
     ) -> Self {
         self.error_handler = Some(Arc::new(f));
         self
@@ -140,7 +156,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
     where
         C: Command<S> + 'static,
         C::Output: Clone + Send + 'static,
-        C::Error: std::error::Error + Send + Sync + 'static,
+        C::Error: CmdError,
     {
         let domain = self.domain.clone();
         let services = self.services.clone();
@@ -161,7 +177,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -190,7 +206,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
     pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, (), S>
     where
         C: Command<S> + 'static,
-        C::Error: std::error::Error + Send + Sync + 'static,
+        C::Error: CmdError,
     {
         let services = self.services.clone();
         let err_handler = self.error_handler.clone();
@@ -205,7 +221,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -271,7 +287,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     where
         C: Command<S> + 'static,
         C::Output: Clone + Send + 'static,
-        C::Error: std::error::Error + Send + Sync + 'static,
+        C::Error: CmdError,
     {
         let domain = self.domain.clone();
         let services = self.services.clone();
@@ -293,7 +309,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -320,7 +336,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, (), S>
     where
         C: Command<S> + 'static,
-        C::Error: std::error::Error + Send + Sync + 'static,
+        C::Error: CmdError,
     {
         let services = self.services.clone();
         let err_handler = self.error_handler.clone();
@@ -336,7 +352,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -412,7 +428,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     where
         C: Command<S> + 'static,
         C::Output: Clone + Send + 'static,
-        C::Error: std::error::Error + Send + Sync + 'static,
+        C::Error: CmdError,
         F: FnOnce(&T) -> C + Send + 'static,
     {
         let domain = self.domain.clone();
@@ -436,7 +452,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -484,7 +500,7 @@ macro_rules! impl_parallel {
                 where
                     $($cmd: Command<S> + 'static,)+
                     $($cmd::Output: Clone + Send + 'static,)+
-                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                    $($cmd::Error: CmdError,)+
                     $($setter: Fn(&mut D, &$cmd::Output) + Send + Sync + 'static,)+
                 {
                     let domain = self.domain.clone();
@@ -516,7 +532,7 @@ macro_rules! impl_parallel {
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
                                                     [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
                                                 }
@@ -548,7 +564,7 @@ macro_rules! impl_parallel {
                 where
                     $($cmd: Command<S> + 'static,)+
                     $($cmd::Output: Clone + Send + 'static,)+
-                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                    $($cmd::Error: CmdError,)+
                     $($setter: Fn(&mut D, &$cmd::Output) + Send + Sync + 'static,)+
                 {
                     let domain = self.domain.clone();
@@ -582,7 +598,7 @@ macro_rules! impl_parallel {
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
                                                     [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
                                                 }
@@ -613,7 +629,7 @@ macro_rules! impl_parallel {
                 ) -> DomainChain<D, (), S>
                 where
                     $($cmd: Command<S> + 'static,)+
-                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                    $($cmd::Error: CmdError,)+
                 {
                     let domain = self.domain.clone();
                     let services = self.services.clone();
@@ -638,7 +654,7 @@ macro_rules! impl_parallel {
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
                                                     [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
                                                 }
@@ -669,7 +685,7 @@ macro_rules! impl_parallel {
                 ) -> DomainChain<D, (), S>
                 where
                     $($cmd: Command<S> + 'static,)+
-                    $($cmd::Error: std::error::Error + Send + Sync + 'static,)+
+                    $($cmd::Error: CmdError,)+
                 {
                     let domain = self.domain.clone();
                     let services = self.services.clone();
@@ -696,7 +712,7 @@ macro_rules! impl_parallel {
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
                                                     [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
                                                 }

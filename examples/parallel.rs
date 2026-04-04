@@ -37,7 +37,7 @@ impl Command<()> for FetchPosts {
     type Error = CmdError;
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
-        Ok((0..self.0).map(|i| format!("post_{}", i)).collect())
+        Ok((0..self.0).map(|i| format!("post_{i}")).collect())
     }
 }
 
@@ -49,7 +49,7 @@ impl Command<()> for FetchComments {
     type Error = CmdError;
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
-        Ok((0..self.0).map(|i| format!("comment_{}", i)).collect())
+        Ok((0..self.0).map(|i| format!("comment_{i}")).collect())
     }
 }
 
@@ -61,7 +61,7 @@ impl Command<()> for FetchTags {
     type Error = CmdError;
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
-        Ok((0..self.0).map(|i| format!("tag_{}", i)).collect())
+        Ok((0..self.0).map(|i| format!("tag_{i}")).collect())
     }
 }
 
@@ -90,6 +90,7 @@ impl Command<()> for Fail {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() {
     let rt = tokio::runtime::Handle::current();
 
@@ -102,8 +103,8 @@ async fn main() {
     let handle = domain
         .bind((), rt.clone())
         .exec_parallel_2(
-            (FetchPosts(3), |d, p: &Vec<String>| d.posts = p.clone()),
-            (FetchComments(5), |d, c: &Vec<String>| d.comments = c.clone()),
+            (FetchPosts(3), |d, p: &Vec<String>| d.posts.clone_from(p)),
+            (FetchComments(5), |d, c: &Vec<String>| d.comments.clone_from(c)),
         )
         .go();
 
@@ -125,9 +126,9 @@ async fn main() {
     let handle = domain
         .bind((), rt.clone())
         .exec_parallel_3(
-            (FetchPosts(2), |d, p: &Vec<String>| d.posts = p.clone()),
-            (FetchComments(3), |d, c: &Vec<String>| d.comments = c.clone()),
-            (FetchTags(4), |d, t: &Vec<String>| d.tags = t.clone()),
+            (FetchPosts(2), |d, p: &Vec<String>| d.posts.clone_from(p)),
+            (FetchComments(3), |d, c: &Vec<String>| d.comments.clone_from(c)),
+            (FetchTags(4), |d, t: &Vec<String>| d.tags.clone_from(t)),
         )
         .go();
 
@@ -152,8 +153,8 @@ async fn main() {
         .bind((), rt.clone())
         .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
         .exec_parallel_2(
-            (FetchPosts(2), |d, p: &Vec<String>| d.posts = p.clone()),
-            (FetchComments(3), |d, c: &Vec<String>| d.comments = c.clone()),
+            (FetchPosts(2), |d, p: &Vec<String>| d.posts.clone_from(p)),
+            (FetchComments(3), |d, c: &Vec<String>| d.comments.clone_from(c)),
         )
         .exec(Log("all done".into()), |d, m: &String| d.log.push(m.clone()))
         .go();
@@ -188,8 +189,8 @@ async fn main() {
             d.error_log.push(format!("{err}"));
         })
         .exec_parallel_2(
-            (FetchPosts(2), |d, p: &Vec<String>| d.posts = p.clone()),
-            (Fail, |_d, _: &()| {}),
+            (FetchPosts(2), |d, p: &Vec<String>| d.posts.clone_from(p)),
+            (Fail, |_d, (): &()| {}),
         )
         .exec(Log("should not run".into()), |d, m: &String| d.log.push(m.clone()))
         .go();

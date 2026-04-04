@@ -2,9 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use kanal::{Receiver, Sender, unbounded};
+use kanal::unbounded;
 
 use crate::command::OnComplete;
+
+type Update<D> = Box<dyn FnOnce(&mut D) + Send>;
+type UpdateSender<D> = kanal::Sender<Update<D>>;
+type UpdateReceiver<D> = kanal::Receiver<Update<D>>;
+type Setter<D, T> = Arc<dyn Fn(&mut D, T) + Send + Sync>;
 
 /// Handle to the write side of a [`SharedDomainData`] double buffer.
 ///
@@ -24,7 +29,7 @@ use crate::command::OnComplete;
 /// cycle.
 pub struct DomainWriteHandle<D> {
     swap: Arc<ArcSwap<D>>,
-    rx: Receiver<Box<dyn FnOnce(&mut D) + Send>>,
+    rx: UpdateReceiver<D>,
     coalesce_interval: Duration,
 }
 
@@ -43,12 +48,9 @@ impl<D: Clone + Send + 'static> DomainWriteHandle<D> {
     /// The loop exits when all [`SharedDomainData`] senders are dropped.
     pub async fn run(self) {
         loop {
-            let first = match self.rx.as_async().recv().await {
-                Ok(update) => update,
-                Err(_) => return,
-            };
+            let Ok(first) = self.rx.as_async().recv().await else { return };
 
-            let mut batch: Vec<Box<dyn FnOnce(&mut D) + Send>> = vec![first];
+            let mut batch: Vec<Update<D>> = vec![first];
 
             while let Ok(Some(update)) = self.rx.try_recv() {
                 batch.push(update);
@@ -108,7 +110,7 @@ impl<D: Clone + Send + 'static> DomainWriteHandle<D> {
 /// ```
 pub struct SharedDomainData<D> {
     swap: Arc<ArcSwap<D>>,
-    write_tx: Sender<Box<dyn FnOnce(&mut D) + Send>>,
+    write_tx: UpdateSender<D>,
 }
 
 impl<D: Clone> Clone for SharedDomainData<D> {
@@ -199,11 +201,35 @@ impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// domain.bind(services, rt)
+    /// ```
+    /// use dbuff::*;
+    /// use std::time::Duration;
+    ///
+    /// # #[derive(Clone, Default)]
+    /// # struct Data { total: i32 }
+    /// # #[derive(Debug, Clone, wherror::Error)]
+    /// # #[error(debug)]
+    /// # struct E;
+    /// # struct Add(i32);
+    /// # #[async_trait::async_trait]
+    /// # impl Command<()> for Add {
+    /// #     type Output = i32;
+    /// #     type Error = E;
+    /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
+    /// # }
+    /// # async fn example() {
+    /// # let (domain, wh) = SharedDomainData::with_coalesce(Data::default(), Duration::from_millis(1));
+    /// # tokio::spawn(wh.run());
+    /// # let rt = tokio::runtime::Handle::current();
+    ///
+    /// domain.bind((), rt)
     ///     .exec(Add(10), |d, v: &i32| d.total += *v)
     ///     .exec(Add(20), |d, v: &i32| d.total += *v)
     ///     .go();
+    ///
+    /// tokio::time::sleep(Duration::from_millis(10)).await;
+    /// assert_eq!(domain.read().total, 30);
+    /// # }
     /// ```
     pub fn bind<S>(&self, services: S, rt: tokio::runtime::Handle) -> crate::executor::DomainExecutor<D, S>
     where
@@ -223,8 +249,8 @@ impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
 /// Holds a reference to the shared data and a setter closure that determines
 /// which field receives the completed value.
 pub struct DomainHandler<D, T> {
-    write_tx: Sender<Box<dyn FnOnce(&mut D) + Send>>,
-    setter: Arc<dyn Fn(&mut D, T) + Send + Sync>,
+    write_tx: UpdateSender<D>,
+    setter: Setter<D, T>,
 }
 
 impl<D, T> Clone for DomainHandler<D, T> {
@@ -239,7 +265,7 @@ impl<D, T> Clone for DomainHandler<D, T> {
 impl<D: Send + 'static, T: Send + 'static> OnComplete<T> for DomainHandler<D, T> {
     fn run(self, value: T) {
         let setter = self.setter;
-        let update: Box<dyn FnOnce(&mut D) + Send> = Box::new(move |data: &mut D| {
+        let update: Update<D> = Box::new(move |data: &mut D| {
             setter(data, value);
         });
         let _ = self.write_tx.send(update);

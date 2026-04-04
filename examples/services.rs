@@ -53,10 +53,10 @@ async fn main() {
         SharedDomainData::with_coalesce(AppData::default(), Duration::from_micros(500));
     tokio::spawn(write_handle.run());
 
-    domain.bind(services, rt.clone())
-        .exec(Greet("world".into()), |d, v: &String| d.greeting = v.clone())
+    drop(domain.bind(services, rt.clone())
+        .exec(Greet("world".into()), |d, v: &String| d.greeting.clone_from(v))
         .exec(Scale(10), |d, v: &i32| d.value = *v)
-        .go();
+        .go());
 
     tokio::time::sleep(Duration::from_millis(10)).await;
 

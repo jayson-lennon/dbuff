@@ -5,7 +5,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Default)]
 struct AppData {
     total: i32,
-    side_effects: Vec<String>,
+    _side_effects: Vec<String>,
 }
 
 #[derive(Debug, Clone, wherror::Error)]

@@ -8,6 +8,11 @@ use crate::error::BoxError;
 #[cfg(feature = "error-stack")]
 use error_stack::Report;
 
+#[cfg(feature = "error-stack")]
+type ErrorHandler<D> = Option<Arc<dyn Fn(error_stack::Report<crate::error::BoxError>, &mut D) + Send + Sync>>;
+#[cfg(not(feature = "error-stack"))]
+type ErrorHandler<D> = Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>;
+
 /// A domain-bound executor for chaining commands with ergonomic setters.
 ///
 /// Created via [`SharedDomainData::bind`]. Add commands with [`exec`](DomainExecutor::exec)
@@ -24,15 +29,54 @@ use error_stack::Report;
 ///
 /// # Building chains
 ///
-/// ```ignore
+/// ```
+/// use dbuff::*;
+/// use std::time::Duration;
+///
+/// # #[derive(Clone, Default)]
+/// # struct Data { user_id: i32, post_count: usize }
+/// # #[derive(Debug, Clone, wherror::Error)]
+/// # #[error(debug)]
+/// # struct E;
+/// # struct FetchUser(i32);
+/// # #[async_trait::async_trait]
+/// # impl Command<()> for FetchUser {
+/// #     type Output = i32;
+/// #     type Error = E;
+/// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
+/// # }
+/// # struct FetchPosts(i32);
+/// # #[async_trait::async_trait]
+/// # impl Command<()> for FetchPosts {
+/// #     type Output = usize;
+/// #     type Error = E;
+/// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
+/// #         Ok(self.0 as usize * 10)
+/// #     }
+/// # }
+/// # struct Log(String);
+/// # #[async_trait::async_trait]
+/// # impl Command<()> for Log {
+/// #     type Output = String;
+/// #     type Error = E;
+/// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
+/// # }
+/// # async fn example() {
+/// # let (domain, wh) = SharedDomainData::with_coalesce(Data::default(), Duration::from_millis(1));
+/// # tokio::spawn(wh.run());
+/// # let rt = tokio::runtime::Handle::current();
+///
 /// // Start a chain
-/// domain.bind(services, rt)
-///     // Add commands — each runs after the previous completes
-///     .exec(FetchUser(1), |d, user: &User| d.current_user = user.clone())
-///     .then(|user: &User| FetchPosts(user.id), |d, posts: &Vec<Post>| d.posts = posts.clone())
+/// domain.bind((), rt)
+///     .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
+///     .then(|id: &i32| FetchPosts(*id), |d, count: &usize| d.post_count = *count)
 ///     .exec_discard(Log("done".into()))
-///     // Spawn the entire chain as one sequential task
 ///     .go();
+///
+/// tokio::time::sleep(Duration::from_millis(10)).await;
+/// assert_eq!(domain.read().user_id, 42);
+/// assert_eq!(domain.read().post_count, 420);
+/// # }
 /// ```
 ///
 /// # Type parameters
@@ -43,10 +87,7 @@ pub struct DomainExecutor<D, S> {
     pub(crate) domain: SharedDomainData<D>,
     pub(crate) services: S,
     pub(crate) rt: tokio::runtime::Handle,
-    #[cfg(feature = "error-stack")]
-    pub(crate) error_handler: Option<Arc<dyn Fn(Report<BoxError>, &mut D) + Send + Sync>>,
-    #[cfg(not(feature = "error-stack"))]
-    pub(crate) error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>,
+    pub(crate) error_handler: ErrorHandler<D>,
 }
 
 impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
@@ -56,6 +97,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
     /// with the error report and a mutable reference to the domain data.
     /// The callback runs on the write task via [`SharedDomainData::modify`].
     #[cfg(feature = "error-stack")]
+    #[must_use = "the error handler must be consumed as part of the chain"]
     pub fn on_error(
         mut self,
         f: impl Fn(Report<BoxError>, &mut D) + Send + Sync + 'static,
@@ -70,6 +112,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
     /// with the boxed error and a mutable reference to the domain data.
     /// The callback runs on the write task via [`SharedDomainData::modify`].
     #[cfg(not(feature = "error-stack"))]
+    #[must_use = "the error handler must be consumed as part of the chain"]
     pub fn on_error(
         mut self,
         f: impl Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync + 'static,
@@ -208,10 +251,7 @@ pub struct DomainChain<D, T, S> {
     domain: SharedDomainData<D>,
     services: S,
     rt: tokio::runtime::Handle,
-    #[cfg(feature = "error-stack")]
-    error_handler: Option<Arc<dyn Fn(Report<BoxError>, &mut D) + Send + Sync>>,
-    #[cfg(not(feature = "error-stack"))]
-    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>,
+    error_handler: ErrorHandler<D>,
 }
 
 impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
@@ -241,9 +281,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let future: std::pin::Pin<
             Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
         > = Box::pin(async move {
-            if self.future.await.is_none() {
-                return None;
-            }
+            self.future.await.as_ref()?;
             match cmd.execute(services).await {
                 Ok(output) => {
                     let setter = setter;
@@ -291,9 +329,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let future: std::pin::Pin<
             Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
         > = Box::pin(async move {
-            if self.future.await.is_none() {
-                return None;
-            }
+            self.future.await.as_ref()?;
             match cmd.execute(services).await {
                 Ok(_) => Some(()),
                 Err(e) => {
@@ -324,10 +360,44 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     /// closure receives `&T` (the previous output) and returns the next command,
     /// enabling multi-step pipelines where each step feeds the next:
     ///
-    /// ```ignore
-    /// .exec(FetchUser(1), |d, id| d.user_id = *id)
-    ///     .then(|id: &i32| FetchPosts(*id), |d, posts| d.posts = posts.clone())
-    ///     .then(|posts: &Vec<Post| FetchComments(posts.len()), |d, n| d.comments = *n)
+    /// ```
+    /// use dbuff::*;
+    /// use std::time::Duration;
+    /// # #[derive(Clone, Default)]
+    /// # struct Data { user_id: i32, post_count: usize }
+    /// # #[derive(Debug, Clone, wherror::Error)]
+    /// # #[error(debug)]
+    /// # struct E;
+    /// # struct FetchUser(i32);
+    /// # #[async_trait::async_trait]
+    /// # impl Command<()> for FetchUser {
+    /// #     type Output = i32;
+    /// #     type Error = E;
+    /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
+    /// # }
+    /// # struct FetchPosts(i32);
+    /// # #[async_trait::async_trait]
+    /// # impl Command<()> for FetchPosts {
+    /// #     type Output = usize;
+    /// #     type Error = E;
+    /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
+    /// #         Ok(self.0 as usize * 10)
+    /// #     }
+    /// # }
+    /// # async fn example() {
+    /// # let (domain, wh) = SharedDomainData::with_coalesce(Data::default(), Duration::from_millis(1));
+    /// # tokio::spawn(wh.run());
+    /// # let rt = tokio::runtime::Handle::current();
+    ///
+    /// domain.bind((), rt)
+    ///     .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
+    ///     .then(|id: &i32| FetchPosts(*id), |d, count: &usize| d.post_count = *count)
+    ///     .go();
+    ///
+    /// tokio::time::sleep(Duration::from_millis(10)).await;
+    /// assert_eq!(domain.read().user_id, 42);
+    /// assert_eq!(domain.read().post_count, 420);
+    /// # }
     /// ```
     ///
     /// If you don't need the previous output, use [`exec`](DomainChain::exec) instead.
@@ -353,10 +423,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let future: std::pin::Pin<
             Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
         > = Box::pin(async move {
-            let prev = match self.future.await {
-                Some(v) => v,
-                None => return None,
-            };
+            let prev = self.future.await?;
             let cmd = factory(&prev);
             match cmd.execute(services).await {
                 Ok(output) => {
@@ -501,9 +568,7 @@ macro_rules! impl_parallel {
 
                     let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
                         Box::pin(async move {
-                            if prev.await.is_none() {
-                                return None;
-                            }
+                            prev.await.as_ref()?;
                             let results = tokio::join!(
                                 $(
                                     async move {
@@ -621,9 +686,7 @@ macro_rules! impl_parallel {
 
                     let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
                         Box::pin(async move {
-                            if prev.await.is_none() {
-                                return None;
-                            }
+                            prev.await.as_ref()?;
                             let results = tokio::join!(
                                 $(
                                     async move {

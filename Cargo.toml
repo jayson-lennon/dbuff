@@ -30,3 +30,7 @@ needless_raw_string_hashes = "allow"
 single_match = "allow"
 single_match_else = "allow"
 wildcard_imports = "allow"
+
+[[example]]
+name = "error_stack"
+required-features = ["error-stack"]

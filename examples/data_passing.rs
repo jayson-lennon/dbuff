@@ -34,6 +34,7 @@ impl Command<()> for FetchPosts {
     type Error = CmdError;
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
+        #[allow(clippy::cast_sign_loss)]
         Ok(self.0 as usize * 10)
     }
 }
@@ -70,7 +71,7 @@ async fn main() {
             |d, count: &usize| d.post_count = *count,
         )
         .exec(Log("posts loaded".into()), |d, msg: &String| {
-            d.log.push(msg.clone())
+            d.log.push(msg.clone());
         })
         .go();
 

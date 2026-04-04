@@ -50,16 +50,14 @@ async fn main() {
     tokio::spawn(write_handle.run());
 
     let error_called = Arc::new(AtomicBool::new(false));
-    let domain_clone = domain.clone();
     let flag = error_called.clone();
 
     // Chain: Add(10) → Add(20) → Fail → Add(5)
     // Fail causes short-circuit, so Add(5) is skipped
     let handle = domain.bind(&ctx)
-        .on_error(move |err| {
+        .on_error(move |err, d| {
             flag.store(true, Ordering::SeqCst);
-            let msg = format!("{err}");
-            domain_clone.modify(move |d| d.error_log.push(msg));
+            d.error_log.push(format!("{err}"));
         })
         .exec(Add(10), |d, v: &i32| d.total += *v)
         .exec(Add(20), |d, v: &i32| d.total += *v)
@@ -69,9 +67,10 @@ async fn main() {
 
     let flow = handle.await.unwrap();
     assert_eq!(flow, ControlFlow::Break);
-    assert!(error_called.load(Ordering::SeqCst));
 
     tokio::time::sleep(Duration::from_millis(10)).await;
+
+    assert!(error_called.load(Ordering::SeqCst));
 
     let guard = domain.read();
     // Only Add(10) + Add(20) applied; Add(5) was skipped

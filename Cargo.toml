@@ -6,8 +6,12 @@ edition = "2024"
 [dependencies]
 arc-swap = "1"
 async-trait = "0.1.89"
-error-stack = { version = "0.7.0", features = ["serde"] }
+error-stack = { version = "0.7.0", features = ["serde"], optional = true }
 kanal = "0.1"
 parking_lot = "0.12"
 tokio = { version = "1.51.0", features = ["full"] }
 wherror = "2.3.1"
+
+[features]
+default = []
+error-stack = ["dep:error-stack"]

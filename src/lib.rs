@@ -7,6 +7,39 @@ use async_trait::async_trait;
 use kanal::{Receiver, Sender, unbounded};
 use wherror::Error;
 
+#[cfg(feature = "error-stack")]
+use error_stack::Report;
+
+/// A type-erased error that implements [`std::error::Error`].
+///
+/// Used as the context type for [`error_stack::Report`] in the
+/// [`on_error`](DomainExecutor::on_error) handler when the `error-stack`
+/// feature is enabled. Wraps `Box<dyn Error + Send + Sync>` to allow
+/// any command error to be captured in a `Report` with full stack traces.
+#[cfg(feature = "error-stack")]
+pub struct BoxError(pub Box<dyn std::error::Error + Send + Sync>);
+
+#[cfg(feature = "error-stack")]
+impl std::fmt::Display for BoxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(feature = "error-stack")]
+impl std::fmt::Debug for BoxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(feature = "error-stack")]
+impl std::error::Error for BoxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 /// Signals whether a command chain should continue or abort.
 ///
 /// The framework automatically maps `Ok` from [`Command::execute`] to
@@ -213,17 +246,36 @@ impl ExecutionBuilder {
 pub struct DomainExecutor<D> {
     domain: SharedDomainData<D>,
     services: Services,
-    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>) + Send + Sync>>,
+    #[cfg(feature = "error-stack")]
+    error_handler: Option<Arc<dyn Fn(Report<BoxError>, &mut D) + Send + Sync>>,
+    #[cfg(not(feature = "error-stack"))]
+    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>,
 }
 
 impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
     /// Set a chain-level error callback.
     ///
     /// When any command in the chain returns `Err`, this callback is invoked
-    /// with the boxed error before the chain short-circuits.
+    /// with the error report and a mutable reference to the domain data.
+    /// The callback runs on the write task via [`SharedDomainData::modify`].
+    #[cfg(feature = "error-stack")]
     pub fn on_error(
         mut self,
-        f: impl Fn(Box<dyn std::error::Error + Send + Sync>) + Send + Sync + 'static,
+        f: impl Fn(Report<BoxError>, &mut D) + Send + Sync + 'static,
+    ) -> Self {
+        self.error_handler = Some(Arc::new(f));
+        self
+    }
+
+    /// Set a chain-level error callback.
+    ///
+    /// When any command in the chain returns `Err`, this callback is invoked
+    /// with the boxed error and a mutable reference to the domain data.
+    /// The callback runs on the write task via [`SharedDomainData::modify`].
+    #[cfg(not(feature = "error-stack"))]
+    pub fn on_error(
+        mut self,
+        f: impl Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync + 'static,
     ) -> Self {
         self.error_handler = Some(Arc::new(f));
         self
@@ -267,7 +319,11 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
                 }
                 Err(e) => {
                     if let Some(h) = &err_handler {
-                        h(Box::new(e));
+                        let h = h.clone();
+                        #[cfg(feature = "error-stack")]
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        #[cfg(not(feature = "error-stack"))]
+                        domain.modify(move |d| h(Box::new(e), d));
                     }
                     None
                 }
@@ -297,6 +353,7 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
     {
         let services = self.services.clone();
         let err_handler = self.error_handler.clone();
+        let domain = self.domain.clone();
 
         let future: std::pin::Pin<
             Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
@@ -305,7 +362,11 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
                 Ok(_) => Some(()),
                 Err(e) => {
                     if let Some(h) = &err_handler {
-                        h(Box::new(e));
+                        let h = h.clone();
+                        #[cfg(feature = "error-stack")]
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        #[cfg(not(feature = "error-stack"))]
+                        domain.modify(move |d| h(Box::new(e), d));
                     }
                     None
                 }
@@ -346,7 +407,10 @@ pub struct DomainChain<D, T> {
     future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send + 'static>>,
     domain: SharedDomainData<D>,
     services: Services,
-    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>) + Send + Sync>>,
+    #[cfg(feature = "error-stack")]
+    error_handler: Option<Arc<dyn Fn(Report<BoxError>, &mut D) + Send + Sync>>,
+    #[cfg(not(feature = "error-stack"))]
+    error_handler: Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>,
 }
 
 impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
@@ -388,7 +452,11 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
                 }
                 Err(e) => {
                     if let Some(h) = &err_handler {
-                        h(Box::new(e));
+                        let h = h.clone();
+                        #[cfg(feature = "error-stack")]
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        #[cfg(not(feature = "error-stack"))]
+                        domain.modify(move |d| h(Box::new(e), d));
                     }
                     None
                 }
@@ -416,6 +484,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
     {
         let services = self.services.clone();
         let err_handler = self.error_handler.clone();
+        let domain = self.domain.clone();
 
         let future: std::pin::Pin<
             Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
@@ -427,7 +496,11 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
                 Ok(_) => Some(()),
                 Err(e) => {
                     if let Some(h) = &err_handler {
-                        h(Box::new(e));
+                        let h = h.clone();
+                        #[cfg(feature = "error-stack")]
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        #[cfg(not(feature = "error-stack"))]
+                        domain.modify(move |d| h(Box::new(e), d));
                     }
                     None
                 }
@@ -491,7 +564,11 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
                 }
                 Err(e) => {
                     if let Some(h) = &err_handler {
-                        h(Box::new(e));
+                        let h = h.clone();
+                        #[cfg(feature = "error-stack")]
+                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))), d));
+                        #[cfg(not(feature = "error-stack"))]
+                        domain.modify(move |d| h(Box::new(e), d));
                     }
                     None
                 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::command::{Command, ControlFlow};
 use crate::domain::SharedDomainData;
+use crate::task_status::TaskStatus;
 
 #[cfg(feature = "error-stack")]
 use crate::error::BoxError;
@@ -13,13 +14,18 @@ use crate::error::DbuffErr;
 use error_stack::Report;
 
 #[cfg(feature = "error-stack")]
-type ErrorHandler<D> = Option<Arc<dyn Fn(error_stack::Report<crate::error::DbuffErr>, &mut D) + Send + Sync>>;
+type ErrorHandler<D> =
+    Option<Arc<dyn Fn(error_stack::Report<crate::error::DbuffErr>, &mut D) + Send + Sync>>;
 #[cfg(not(feature = "error-stack"))]
-type ErrorHandler<D> = Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>;
+type ErrorHandler<D> =
+    Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>;
 
 #[cfg(feature = "error-stack")]
 #[allow(private_bounds)]
-pub(crate) trait CmdError: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static {}
+pub(crate) trait CmdError:
+    std::fmt::Debug + std::fmt::Display + Send + Sync + 'static
+{
+}
 #[cfg(feature = "error-stack")]
 impl<T: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static> CmdError for T {}
 
@@ -177,7 +183,12 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                        domain.modify(move |d| {
+                            h(
+                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                d,
+                            )
+                        });
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -221,7 +232,12 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                        domain.modify(move |d| {
+                            h(
+                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                d,
+                            )
+                        });
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -270,7 +286,9 @@ pub struct DomainChain<D, T, S> {
     error_handler: ErrorHandler<D>,
 }
 
-impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
+impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static>
+    DomainChain<D, T, S>
+{
     /// Execute a command independently, ignoring the previous output.
     ///
     /// This command runs **after** the previous command completes. The previous
@@ -309,7 +327,12 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                        domain.modify(move |d| {
+                            h(
+                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                d,
+                            )
+                        });
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -352,7 +375,12 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                        domain.modify(move |d| {
+                            h(
+                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                d,
+                            )
+                        });
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -379,25 +407,25 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     /// ```
     /// use dbuff::*;
     /// use std::time::Duration;
-    /// # #[derive(Clone, Default)]
-    /// # struct Data { user_id: i32, post_count: usize }
+    /// #[derive(Clone, Default)]
+    /// struct Data { total: i32 }
     /// # #[derive(Debug, Clone, wherror::Error)]
     /// # #[error(debug)]
     /// # struct E;
-    /// # struct FetchUser(i32);
+    /// # struct Add(i32);
     /// # #[async_trait::async_trait]
-    /// # impl Command<()> for FetchUser {
+    /// # impl Command<()> for Add {
     /// #     type Output = i32;
     /// #     type Error = E;
     /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
     /// # }
-    /// # struct FetchPosts(i32);
+    /// # struct Mul(i32);
     /// # #[async_trait::async_trait]
-    /// # impl Command<()> for FetchPosts {
-    /// #     type Output = usize;
+    /// # impl Command<()> for Mul {
+    /// #     type Output = i32;
     /// #     type Error = E;
     /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
-    /// #         Ok(self.0 as usize * 10)
+    /// #         Ok(self.0)
     /// #     }
     /// # }
     /// # async fn example() {
@@ -405,14 +433,14 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     /// # tokio::spawn(wh.run());
     /// # let rt = tokio::runtime::Handle::current();
     ///
+    /// // Add(10) outputs 10, then Mul(3) receives 10 and outputs 30
     /// domain.bind((), rt)
-    ///     .exec(FetchUser(42), |d, id: &i32| d.user_id = *id)
-    ///     .then(|id: &i32| FetchPosts(*id), |d, count: &usize| d.post_count = *count)
+    ///     .exec(Add(10), |d, val: &i32| d.total = *val)
+    ///     .then(|val: &i32| Mul(*val * 3), |d, val: &i32| d.total = *val)
     ///     .go();
     ///
     /// tokio::time::sleep(Duration::from_millis(10)).await;
-    /// assert_eq!(domain.read().user_id, 42);
-    /// assert_eq!(domain.read().post_count, 420);
+    /// assert_eq!(domain.read().total, 30);
     /// # }
     /// ```
     ///
@@ -452,7 +480,12 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
-                        domain.modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                        domain.modify(move |d| {
+                            h(
+                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                d,
+                            )
+                        });
                         #[cfg(not(feature = "error-stack"))]
                         domain.modify(move |d| h(Box::new(e), d));
                     }
@@ -466,6 +499,128 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
             domain: self.domain.clone(),
             services: self.services.clone(),
             rt: self.rt.clone(),
+            error_handler: self.error_handler,
+        }
+    }
+
+    /// Add lifecycle status tracking to the last command in the chain.
+    ///
+    /// Wraps the chain's composed future with status transitions:
+    /// - [`TaskStatus::Pending`] before the chain segment runs
+    /// - [`TaskStatus::Resolved`] with the output value on success
+    /// - [`TaskStatus::Error`] if the chain short-circuits (previous error)
+    ///
+    /// The `status_setter` is called via [`SharedDomainData::modify`] at each
+    /// transition, writing the current [`TaskStatus`] into domain state. This
+    /// enables a render loop to poll status via `domain.read()`:
+    ///
+    /// ```
+    /// use dbuff::*;
+    /// use std::time::Duration;
+    ///
+    /// # #[derive(Clone, Default)]
+    /// # struct Data { status: TaskStatus<i32> }
+    /// # #[derive(Debug, Clone, wherror::Error)]
+    /// # #[error(debug)]
+    /// # struct E;
+    /// # struct Fetch(i32);
+    /// # #[async_trait::async_trait]
+    /// # impl Command<()> for Fetch {
+    /// #     type Output = i32;
+    /// #     type Error = E;
+    /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
+    /// # }
+    /// # async fn example() {
+    /// # let (domain, wh) = SharedDomainData::with_coalesce(Data::default(), Duration::from_millis(1));
+    /// # tokio::spawn(wh.run());
+    /// # let rt = tokio::runtime::Handle::current();
+    ///
+    /// domain.bind((), rt)
+    ///     .exec(Fetch(42), |_, _: &i32| {})
+    ///     .tracked(|d, status: TaskStatus<i32>| d.status = status)
+    ///     .go();
+    ///
+    /// // Later, in a render loop:
+    /// // match &domain.read().status {
+    /// //     TaskStatus::Pending => render_spinner(),
+    /// //     TaskStatus::Resolved(v) => render_value(v),
+    /// //     _ => {}
+    /// // }
+    /// # }
+    /// ```
+    ///
+    /// Multiple `.tracked()` calls can be chained to track different steps:
+    ///
+    /// ```
+    /// use dbuff::*;
+    /// use std::time::Duration;
+    ///
+    /// # #[derive(Clone, Default)]
+    /// # struct Data { step1: TaskStatus<i32>, step2: TaskStatus<i32> }
+    /// # #[derive(Debug, Clone, wherror::Error)]
+    /// # #[error(debug)]
+    /// # struct E;
+    /// # struct Step(i32);
+    /// # #[async_trait::async_trait]
+    /// # impl Command<()> for Step {
+    /// #     type Output = i32;
+    /// #     type Error = E;
+    /// #     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> { Ok(self.0) }
+    /// # }
+    /// # async fn example() {
+    /// # let (domain, wh) = SharedDomainData::with_coalesce(Data::default(), Duration::from_millis(1));
+    /// # tokio::spawn(wh.run());
+    /// # let rt = tokio::runtime::Handle::current();
+    ///
+    /// domain.bind((), rt)
+    ///     .exec(Step(1), |_, _: &i32| {})
+    ///     .tracked(|d, status: TaskStatus<i32>| d.step1 = status)
+    ///     .then(|v: &i32| Step(*v + 1), |_, _: &i32| {})
+    ///     .tracked(|d, status: TaskStatus<i32>| d.step2 = status)
+    ///     .go();
+    /// # }
+    /// ```
+    ///
+    /// Note: `.tracked()` tracks the entire chain segment up to that point,
+    /// including all previous commands. If a previous command in the chain
+    /// fails, the status will transition to [`TaskStatus::Error`].
+    pub fn tracked(
+        self,
+        status_setter: impl Fn(&mut D, TaskStatus<T>) + Send + Sync + 'static,
+    ) -> Self
+    where
+        T: Clone + Send + 'static,
+    {
+        let domain = self.domain.clone();
+        let setter = Arc::new(status_setter);
+
+        let future: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<T>> + Send + 'static>,
+        > = Box::pin(async move {
+            {
+                let setter = setter.clone();
+                domain.modify(move |d| setter(d, TaskStatus::Pending));
+            }
+            match self.future.await {
+                Some(output) => {
+                    let output_for_status = output.clone();
+                    let setter = setter.clone();
+                    domain.modify(move |d| setter(d, TaskStatus::Resolved(output_for_status)));
+                    Some(output)
+                }
+                None => {
+                    let setter = setter.clone();
+                    domain.modify(move |d| setter(d, TaskStatus::Error("chain error".into())));
+                    None
+                }
+            }
+        });
+
+        DomainChain {
+            future,
+            domain: self.domain,
+            services: self.services,
+            rt: self.rt,
             error_handler: self.error_handler,
         }
     }

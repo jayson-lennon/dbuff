@@ -182,9 +182,30 @@ impl ExecutionBuilder {
 
 /// A domain-bound executor for chaining commands with ergonomic setters.
 ///
-/// Created via [`SharedDomainData::bind`]. Commands are added via [`exec`](DomainExecutor::exec)
-/// or [`exec_discard`](DomainExecutor::exec_discard), producing a [`DomainChain`] that can be
-/// further extended with [`then_with`](DomainChain::then_with) for inter-command data passing.
+/// Created via [`SharedDomainData::bind`]. Add commands with [`exec`](DomainExecutor::exec)
+/// or [`exec_discard`](DomainExecutor::exec_discard) to produce a [`DomainChain`], then
+/// extend it with more [`exec`](DomainChain::exec), [`then`](DomainChain::then), or
+/// [`exec_discard`](DomainChain::exec_discard) calls. Finish with [`go`](DomainChain::go)
+/// to spawn the entire chain as a single sequential task.
+///
+/// # Execution model
+///
+/// All commands in a chain execute **sequentially** — each command completes fully
+/// before the next one begins. The chain is composed into a single async future,
+/// so there is no parallelism between commands within the same chain.
+///
+/// # Building chains
+///
+/// ```ignore
+/// // Start a chain
+/// domain.bind(&ctx)
+///     // Add commands — each runs after the previous completes
+///     .exec(FetchUser(1), |d, user: &User| d.current_user = user.clone())
+///     .then(|user: &User| FetchPosts(user.id), |d, posts: &Vec<Post>| d.posts = posts.clone())
+///     .exec_discard(Log("done".into()))
+///     // Spawn the entire chain as one sequential task
+///     .go();
+/// ```
 ///
 /// # Type parameters
 ///
@@ -210,12 +231,15 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
 
     /// Execute a command and apply its output to domain state.
     ///
-    /// The `setter` receives `&C::Output` (by reference) — this avoids requiring
-    /// `Clone` on the output type so it can be forwarded via [`then_with`](DomainChain::then_with).
+    /// This command runs **after** the previous command in the chain completes.
+    /// The previous command's output is **dropped** — this command runs independently.
+    /// If you need the previous output, use [`then`](DomainChain::then) instead.
     ///
-    /// On success, the setter is called and the output is available for chaining.
-    /// On error, the [`on_error`](Self::on_error) callback is invoked (if set) and
-    /// the chain short-circuits.
+    /// The `setter` receives `&C::Output` (by reference) and is called on success
+    /// to update domain state. On error, the [`on_error`](Self::on_error) callback
+    /// is invoked (if set) and the chain short-circuits (remaining commands are skipped).
+    ///
+    /// Returns a [`DomainChain`] that can be extended with more commands.
     pub fn exec<C>(
         self,
         cmd: C,
@@ -260,9 +284,12 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
 
     /// Execute a command and discard its output.
     ///
-    /// Useful for fire-and-forget commands where the result is not needed.
-    /// Returns a [`DomainChain`] with output type `()` so it can still be
-    /// continued with [`then_with`](DomainChain::then_with) if desired.
+    /// This command runs **after** the previous command in the chain completes.
+    /// The output is thrown away — no setter is needed. Useful for fire-and-forget
+    /// side effects (logging, notifications).
+    ///
+    /// Returns a [`DomainChain`] with output type `()` that can still be extended
+    /// with more commands.
     pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, ()>
     where
         C: Command<Services> + 'static,
@@ -297,12 +324,19 @@ impl<D: Clone + Send + Sync + 'static> DomainExecutor<D> {
 /// A typed chain of sequential async command executions bound to a domain.
 ///
 /// Created by [`DomainExecutor::exec`] or [`DomainExecutor::exec_discard`].
-/// Generic over `T` — the output type of the last executed command — which
-/// enables type-safe inter-command data passing via [`then_with`](DomainChain::then_with).
+/// Extend the chain with [`exec`](DomainChain::exec), [`then`](DomainChain::then),
+/// or [`exec_discard`](DomainChain::exec_discard). Finish with [`go`](DomainChain::go)
+/// to spawn the entire chain.
 ///
-/// Internally represented as a composed future that produces `Option<T>`:
-/// `Some(output)` on success, `None` if any command in the chain failed (after
-/// invoking the error callback).
+/// Generic over `T` — the output type of the last executed command — which
+/// enables type-safe inter-command data passing via [`then`](DomainChain::then).
+///
+/// # Execution model
+///
+/// All commands run **sequentially**: each completes fully before the next begins.
+/// The chain is a single composed future — there is no parallelism within a chain.
+/// If any command fails, the [`on_error`](DomainExecutor::on_error) callback is
+/// invoked and remaining commands are skipped (short-circuit).
 ///
 /// # Type parameters
 ///
@@ -316,11 +350,14 @@ pub struct DomainChain<D, T> {
 }
 
 impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
-    /// Execute an independent command, ignoring the previous output.
+    /// Execute a command independently, ignoring the previous output.
     ///
-    /// The chain continues with the new command's output type `U`.
-    /// If the chain has already short-circuited (previous error), this
-    /// command is skipped.
+    /// This command runs **after** the previous command completes. The previous
+    /// output is **dropped** — use [`then`](DomainChain::then) instead if you
+    /// need to pass data forward.
+    ///
+    /// If the chain has already short-circuited (previous error), this command
+    /// is skipped.
     pub fn exec<C>(
         self,
         cmd: C,
@@ -368,6 +405,9 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
 
     /// Execute a command and discard its output, ignoring the previous output.
     ///
+    /// This command runs **after** the previous command completes. The output
+    /// is thrown away — no setter is needed.
+    ///
     /// Returns a chain with output type `()`.
     pub fn exec_discard<C>(self, cmd: C) -> DomainChain<D, ()>
     where
@@ -404,11 +444,20 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
 
     /// Execute a command whose input depends on the previous command's output.
     ///
-    /// The `factory` closure receives `&T` (the previous output) and returns
-    /// the next command. The `setter` receives `&C::Output` on success.
+    /// This command runs **after** the previous command completes. The `factory`
+    /// closure receives `&T` (the previous output) and returns the next command,
+    /// enabling multi-step pipelines where each step feeds the next:
     ///
-    /// If the chain has already short-circuited, the factory is not called
-    /// and the chain remains short-circuited.
+    /// ```ignore
+    /// .exec(FetchUser(1), |d, id| d.user_id = *id)
+    ///     .then(|id: &i32| FetchPosts(*id), |d, posts| d.posts = posts.clone())
+    ///     .then(|posts: &Vec<Post| FetchComments(posts.len()), |d, n| d.comments = *n)
+    /// ```
+    ///
+    /// If you don't need the previous output, use [`exec`](DomainChain::exec) instead.
+    ///
+    /// If the chain has already short-circuited (previous error), the factory
+    /// is not called and the chain remains short-circuited.
     pub fn then<C, F>(
         self,
         factory: F,
@@ -457,11 +506,12 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static> DomainChain<D, T> {
         }
     }
 
-    /// Spawn the entire chain on the tokio runtime.
+    /// Spawn the entire chain as a single sequential task on the tokio runtime.
     ///
+    /// Commands execute one at a time — each completes before the next begins.
     /// Returns a [`JoinHandle`](tokio::task::JoinHandle) that resolves to
     /// [`ControlFlow::Continue`] if all commands succeeded, or
-    /// [`ControlFlow::Break`] if any command failed.
+    /// [`ControlFlow::Break`] if any command failed (short-circuit).
     #[must_use = "the chain must be consumed with `.go()` to spawn execution"]
     pub fn go(self) -> tokio::task::JoinHandle<ControlFlow> {
         self.services.rt.spawn(async move {

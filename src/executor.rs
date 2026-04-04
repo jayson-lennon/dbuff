@@ -20,6 +20,39 @@ type ErrorHandler<D> =
 type ErrorHandler<D> =
     Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>;
 
+/// Handle to a spawned chain task.
+///
+/// Returned by [`DomainChain::go`]. Wraps a [`tokio::task::JoinHandle`] and
+/// implements [`Future`] so it works with [`tokio::select!`]. All
+/// `JoinHandle` methods (`.abort()`, `.is_finished()`, etc.) are available
+/// via [`Deref`].
+///
+/// # Awaiting
+///
+/// ```ignore
+/// let result: Result<ControlFlow, tokio::task::JoinError> = handle.await;
+/// ```
+pub struct ChainHandle {
+    inner: tokio::task::JoinHandle<ControlFlow>,
+}
+
+impl std::future::Future for ChainHandle {
+    type Output = Result<ControlFlow, tokio::task::JoinError>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        let inner = unsafe { self.map_unchecked_mut(|s| &mut s.inner) };
+        inner.poll(cx)
+    }
+}
+
+impl std::ops::Deref for ChainHandle {
+    type Target = tokio::task::JoinHandle<ControlFlow>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
 #[cfg(feature = "error-stack")]
 #[allow(private_bounds)]
 pub(crate) trait CmdError:
@@ -628,18 +661,20 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     /// Spawn the entire chain as a single sequential task on the tokio runtime.
     ///
     /// Commands execute one at a time — each completes before the next begins.
-    /// Returns a [`JoinHandle`](tokio::task::JoinHandle) that resolves to
+    /// Returns a [`ChainHandle`] that resolves to
     /// [`ControlFlow::Continue`] if all commands succeeded, or
     /// [`ControlFlow::Break`] if any command failed (short-circuit).
     #[must_use = "the chain must be consumed with `.go()` to spawn execution"]
-    pub fn go(self) -> tokio::task::JoinHandle<ControlFlow> {
-        self.rt.spawn(async move {
-            if self.future.await.is_some() {
-                ControlFlow::Continue
-            } else {
-                ControlFlow::Break
-            }
-        })
+    pub fn go(self) -> ChainHandle {
+        ChainHandle {
+            inner: self.rt.spawn(async move {
+                if self.future.await.is_some() {
+                    ControlFlow::Continue
+                } else {
+                    ControlFlow::Break
+                }
+            }),
+        }
     }
 }
 

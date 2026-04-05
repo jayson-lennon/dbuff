@@ -777,6 +777,20 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
             }),
         }
     }
+
+    /// Spawn the chain as a fire-and-forget task.
+    ///
+    /// Identical to [`Self::go`] but returns `()` instead of a [`ChainHandle`],
+    /// so no `#[must_use]` warning is emitted when the handle is not needed.
+    pub fn go_detach(self) {
+        self.rt.spawn(async move {
+            if self.future.await.is_ok() {
+                ControlFlow::Continue
+            } else {
+                ControlFlow::Break
+            }
+        });
+    }
 }
 
 macro_rules! impl_parallel {

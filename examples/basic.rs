@@ -30,9 +30,9 @@ async fn main() {
     tokio::spawn(write_handle.run());
 
     // High-level API: domain-bound executor with inline setter
-    drop(domain.bind((), rt.clone())
+    domain.bind((), rt.clone())
         .exec(Increment, |d, v: &i32| d.counter += *v)
-        .go());
+        .go_detach();
 
     tokio::time::sleep(Duration::from_millis(10)).await;
 

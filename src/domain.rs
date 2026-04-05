@@ -110,6 +110,7 @@ impl<D: Clone + Send + 'static> DomainWriteHandle<D> {
 /// assert_eq!(domain.read().count, 1);
 /// # }
 /// ```
+#[derive(Debug)]
 pub struct SharedDomainData<D> {
     swap: Arc<ArcSwap<D>>,
     write_tx: UpdateSender<D>,

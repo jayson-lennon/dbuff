@@ -88,7 +88,10 @@ pub struct StreamExecutor<D> {
     pub(crate) rt: tokio::runtime::Handle,
 }
 
-impl<D: Clone + Send + Sync + 'static> StreamExecutor<D> {
+impl<D> StreamExecutor<D>
+where
+    D: Clone + Send + Sync + 'static,
+{
     /// Consume an infallible stream.
     ///
     /// All items yielded by the stream are processed. The stream ends
@@ -175,7 +178,11 @@ pub struct StreamSource<D, I> {
     stream: StreamKind<I>,
 }
 
-impl<D: Clone + Send + Sync + 'static, I: Send + 'static> StreamSource<D, I> {
+impl<D, I> StreamSource<D, I>
+where
+    D: Clone + Send + Sync + 'static,
+    I: Send + 'static,
+{
     /// Configure domain writes and buffer strategy.
     ///
     /// - `setter`: called via [`SharedDomainData::modify`] with the current
@@ -270,8 +277,11 @@ pub struct StreamConfig<D, I, T> {
     batch_interval: Option<Duration>,
 }
 
-impl<D: Clone + Send + Sync + 'static, I: Send + 'static, T: Clone + Send + 'static>
-    StreamConfig<D, I, T>
+impl<D, I, T> StreamConfig<D, I, T>
+where
+    D: Clone + Send + Sync + 'static,
+    I: Send + 'static,
+    T: Clone + Send + 'static,
 {
     /// Set the batch flush interval.
     ///

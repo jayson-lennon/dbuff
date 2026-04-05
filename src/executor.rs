@@ -67,13 +67,19 @@ pub(crate) trait CmdError:
 {
 }
 #[cfg(feature = "error-stack")]
-impl<T: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static> CmdError for T {}
+impl<T> CmdError for T
+where
+    T: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static,
+{}
 
 #[cfg(not(feature = "error-stack"))]
 #[allow(private_bounds)]
 pub(crate) trait CmdError: std::error::Error + Send + Sync + 'static {}
 #[cfg(not(feature = "error-stack"))]
-impl<T: std::error::Error + Send + Sync + 'static> CmdError for T {}
+impl<T> CmdError for T
+where
+    T: std::error::Error + Send + Sync + 'static,
+{}
 
 #[cfg(not(feature = "error-stack"))]
 struct ArcErrorWrapper(Arc<dyn std::error::Error + Send + Sync>);
@@ -192,7 +198,11 @@ pub struct DomainExecutor<D, S> {
     pub(crate) error_handler: ErrorHandler<D>,
 }
 
-impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
+impl<D, S> DomainExecutor<D, S>
+where
+    D: Clone + Send + Sync + 'static,
+    S: Clone + Send + 'static,
+{
     /// Set a chain-level error callback.
     ///
     /// When any command in the chain returns `Err`, this callback is invoked
@@ -276,7 +286,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                                 Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
                                     .change_context(DbuffErr),
                                 d,
-                            )
+                            );
                         });
                         #[cfg(not(feature = "error-stack"))]
                         {
@@ -337,7 +347,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                                 Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
                                     .change_context(DbuffErr),
                                 d,
-                            )
+                            );
                         });
                         #[cfg(not(feature = "error-stack"))]
                         {
@@ -392,8 +402,11 @@ pub struct DomainChain<D, T, S> {
     error_handler: ErrorHandler<D>,
 }
 
-impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static>
-    DomainChain<D, T, S>
+impl<D, T, S> DomainChain<D, T, S>
+where
+    D: Clone + Send + Sync + 'static,
+    T: Send + 'static,
+    S: Clone + Send + 'static,
 {
     /// Execute a command independently, ignoring the previous output.
     ///
@@ -446,7 +459,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                                 Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
                                     .change_context(DbuffErr),
                                 d,
-                            )
+                            );
                         });
                         #[cfg(not(feature = "error-stack"))]
                         {
@@ -506,7 +519,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                                 Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
                                     .change_context(DbuffErr),
                                 d,
-                            )
+                            );
                         });
                         #[cfg(not(feature = "error-stack"))]
                         {
@@ -623,7 +636,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                                 Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
                                     .change_context(DbuffErr),
                                 d,
-                            )
+                            );
                         });
                         #[cfg(not(feature = "error-stack"))]
                         {
@@ -807,7 +820,11 @@ macro_rules! impl_parallel {
     ($n:tt; $($cmd:ident, $setter:ident, $idx:tt),+ $(,)?) => {
         paste::paste! {
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
+            impl<D, S> DomainExecutor<D, S>
+            where
+                D: Clone + Send + Sync + 'static,
+                S: Clone + Send + 'static,
+            {
                 pub fn [<exec_parallel_ $n>]<$($cmd, $setter),+>(
                     self,
                     $($cmd: ($cmd, $setter)),+
@@ -893,7 +910,12 @@ macro_rules! impl_parallel {
             }
 
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
+            impl<D, T, S> DomainChain<D, T, S>
+            where
+                D: Clone + Send + Sync + 'static,
+                T: Send + 'static,
+                S: Clone + Send + 'static,
+            {
                 pub fn [<exec_parallel_ $n>]<$($cmd, $setter),+>(
                     self,
                     $($cmd: ($cmd, $setter)),+
@@ -981,7 +1003,11 @@ macro_rules! impl_parallel {
             }
 
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor<D, S> {
+            impl<D, S> DomainExecutor<D, S>
+            where
+                D: Clone + Send + Sync + 'static,
+                S: Clone + Send + 'static,
+            {
                 pub fn [<exec_parallel_discard_ $n>]<$($cmd),+>(
                     self,
                     $($cmd: $cmd),+
@@ -1059,7 +1085,12 @@ macro_rules! impl_parallel {
             }
 
             #[allow(non_snake_case)]
-            impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'static> DomainChain<D, T, S> {
+            impl<D, T, S> DomainChain<D, T, S>
+            where
+                D: Clone + Send + Sync + 'static,
+                T: Send + 'static,
+                S: Clone + Send + 'static,
+            {
                 pub fn [<exec_parallel_discard_ $n>]<$($cmd),+>(
                     self,
                     $($cmd: $cmd),+

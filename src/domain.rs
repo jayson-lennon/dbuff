@@ -33,7 +33,10 @@ pub struct DomainWriteHandle<D> {
     coalesce_interval: Duration,
 }
 
-impl<D: Clone + Send + 'static> DomainWriteHandle<D> {
+impl<D> DomainWriteHandle<D>
+where
+    D: Clone + Send + 'static,
+{
     /// Run the write loop until the channel closes.
     ///
     /// Spawn this as a tokio task: `tokio::spawn(write_handle.run())`.
@@ -116,7 +119,10 @@ pub struct SharedDomainData<D> {
     write_tx: UpdateSender<D>,
 }
 
-impl<D: Clone> Clone for SharedDomainData<D> {
+impl<D> Clone for SharedDomainData<D>
+where
+    D: Clone,
+{
     fn clone(&self) -> Self {
         Self {
             swap: self.swap.clone(),
@@ -125,7 +131,10 @@ impl<D: Clone> Clone for SharedDomainData<D> {
     }
 }
 
-impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
+impl<D> SharedDomainData<D>
+where
+    D: Clone + Send + Sync + 'static,
+{
     /// Create a new shared data instance with the default 500µs coalesce interval.
     ///
     /// Returns the data handle and a [`DomainWriteHandle`] that must be spawned
@@ -305,7 +314,11 @@ impl<D, T> Clone for DomainHandler<D, T> {
     }
 }
 
-impl<D: Send + 'static, T: Send + 'static> OnComplete<T> for DomainHandler<D, T> {
+impl<D, T> OnComplete<T> for DomainHandler<D, T>
+where
+    D: Send + 'static,
+    T: Send + 'static,
+{
     fn run(self, value: T) {
         let setter = self.setter;
         let update: Update<D> = Box::new(move |data: &mut D| {

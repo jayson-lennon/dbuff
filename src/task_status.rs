@@ -97,7 +97,10 @@ impl<T> TaskStatus<T> {
     }
 }
 
-impl<T: PartialEq> PartialEq for TaskStatus<T> {
+impl<T> PartialEq for TaskStatus<T>
+where
+    T: PartialEq,
+{
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (TaskStatus::Resolved(a), TaskStatus::Resolved(b)) => a == b,
@@ -111,7 +114,7 @@ impl<T: PartialEq> PartialEq for TaskStatus<T> {
     }
 }
 
-impl<T: Eq> Eq for TaskStatus<T> {}
+impl<T> Eq for TaskStatus<T> where T: Eq {}
 
 impl<T> From<String> for TaskStatus<T> {
     fn from(msg: String) -> Self {

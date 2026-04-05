@@ -54,7 +54,10 @@ pub struct ExecutionBuilder<S> {
     rt: tokio::runtime::Handle,
 }
 
-impl<S: Clone + Send + Sync + 'static> ExecutionBuilder<S> {
+impl<S> ExecutionBuilder<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
     /// Begin a chained command execution (low-level API).
     ///
     /// Returns an [`ExecutionBuilder`] that can be used to chain additional

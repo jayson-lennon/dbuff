@@ -16,10 +16,12 @@ use tokio::task::JoinHandle;
 
 use crate::TaskStatus;
 
+type StatusChangeCallback<K, T> = Arc<dyn Fn(&K, TaskStatus<T>) + Send + Sync>;
+
 struct TaskPoolInner<K, T> {
     rt: Handle,
     entries: Mutex<HashMap<K, PoolEntry>>,
-    on_status_change: Arc<dyn Fn(&K, TaskStatus<T>) + Send + Sync>,
+    on_status_change: StatusChangeCallback<K, T>,
 }
 
 struct PoolEntry {
@@ -38,17 +40,27 @@ struct PoolEntry {
 /// - `K`: Key type (must be [`Hash`] + [`Eq`] + [`Clone`]).
 /// - `T`: Task output type.
 #[derive(Clone)]
-pub struct TaskPool<K, T: Send + 'static> {
+pub struct TaskPool<K, T>
+where
+    T: Send + 'static,
+{
     inner: Arc<TaskPoolInner<K, T>>,
 }
 
-impl<K, T: Send + 'static> std::fmt::Debug for TaskPool<K, T> {
+impl<K, T> std::fmt::Debug for TaskPool<K, T>
+where
+    T: Send + 'static,
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TaskPool").finish_non_exhaustive()
     }
 }
 
-impl<K: Hash + Eq + Clone + Send + 'static, T: Send + 'static> TaskPool<K, T> {
+impl<K, T> TaskPool<K, T>
+where
+    K: Hash + Eq + Clone + Send + 'static,
+    T: Send + 'static,
+{
     /// Create a new task pool.
     ///
     /// `on_status_change` is called whenever a task's status transitions
@@ -130,12 +142,15 @@ mod tests {
     use std::collections::HashMap as StdHashMap;
     use std::sync::Arc;
 
-    fn make_pool<T: Send + 'static>(
+    fn make_pool<T>(
         rt: &Handle,
     ) -> (
         TaskPool<String, T>,
         Arc<Mutex<StdHashMap<String, Vec<TaskStatus<T>>>>>,
-    ) {
+    )
+    where
+        T: Send + 'static,
+    {
         let statuses: Arc<Mutex<StdHashMap<String, Vec<TaskStatus<T>>>>> =
             Arc::new(Mutex::new(StdHashMap::new()));
         let s = statuses.clone();

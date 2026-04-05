@@ -1,7 +1,7 @@
 #[cfg(feature = "error-stack")]
 pub(crate) trait ErasedError: std::fmt::Debug + std::fmt::Display + Send + Sync {}
 #[cfg(feature = "error-stack")]
-impl<T: std::fmt::Debug + std::fmt::Display + Send + Sync> ErasedError for T {}
+impl<T> ErasedError for T where T: std::fmt::Debug + std::fmt::Display + Send + Sync {}
 
 /// A type-erased error that implements [`std::error::Error`].
 ///

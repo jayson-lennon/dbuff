@@ -39,9 +39,10 @@ impl std::error::Error for StringError {}
 /// assert!(err.is_error());
 /// assert_eq!(err.error().unwrap().to_string(), "timeout");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum TaskStatus<T> {
     /// No computation has been started.
+    #[default]
     Idle,
     /// Computation is in progress.
     Pending,
@@ -96,19 +97,14 @@ impl<T> TaskStatus<T> {
     }
 }
 
-impl<T> Default for TaskStatus<T> {
-    fn default() -> Self {
-        TaskStatus::Idle
-    }
-}
-
 impl<T: PartialEq> PartialEq for TaskStatus<T> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (TaskStatus::Idle, TaskStatus::Idle) => true,
-            (TaskStatus::Pending, TaskStatus::Pending) => true,
             (TaskStatus::Resolved(a), TaskStatus::Resolved(b)) => a == b,
-            (TaskStatus::Aborted, TaskStatus::Aborted) => true,
+            (
+                TaskStatus::Idle | TaskStatus::Pending | TaskStatus::Aborted,
+                TaskStatus::Idle | TaskStatus::Pending | TaskStatus::Aborted,
+            ) => true,
             (TaskStatus::Error(a), TaskStatus::Error(b)) => a.to_string() == b.to_string(),
             _ => false,
         }

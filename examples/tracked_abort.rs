@@ -83,7 +83,7 @@ async fn main() {
             }
             other => {
                 // The task might resolve between abort and our modify call
-                println!("task_status: {:?} (waiting for abort)", other);
+                println!("task_status: {other:?} (waiting for abort)");
             }
         }
         tokio::time::sleep(Duration::from_millis(5)).await;

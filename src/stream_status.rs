@@ -2,9 +2,10 @@
 ///
 /// Tracks whether a stream is idle, actively producing items, completed,
 /// encountered an error, or was aborted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum StreamState {
     /// No stream has been started.
+    #[default]
     Idle,
     /// Stream is actively producing items.
     Streaming,
@@ -48,12 +49,6 @@ impl StreamState {
             StreamState::Error(msg) => Some(msg),
             _ => None,
         }
-    }
-}
-
-impl Default for StreamState {
-    fn default() -> Self {
-        StreamState::Idle
     }
 }
 

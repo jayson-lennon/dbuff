@@ -53,8 +53,7 @@ async fn main() {
     // Poll at ~60fps (16ms intervals) and watch the buffer grow.
     println!("=== High-Frequency Audio Accumulation ===");
     println!(
-        "Streaming {} frames with 5ms batch interval...\n",
-        total_frames
+        "Streaming {total_frames} frames with 5ms batch interval...\n",
     );
 
     loop {

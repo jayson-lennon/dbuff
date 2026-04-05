@@ -617,6 +617,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     /// Note: `.tracked()` tracks the entire chain segment up to that point,
     /// including all previous commands. If a previous command in the chain
     /// fails, the status will transition to [`TaskStatus::Error`].
+    #[must_use = "the tracked builder must be consumed to take effect"]
     pub fn tracked(
         self,
         status_setter: impl Fn(&mut D, TaskStatus<T>) + Send + Sync + 'static,

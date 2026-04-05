@@ -47,7 +47,7 @@ impl Command<()> for FetchPosts {
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        Ok(self.0 as usize * 10)
+        Ok(self.0.unsigned_abs() as usize * 10)
     }
 }
 

@@ -12,6 +12,13 @@ use crate::domain::SharedDomainData;
 use crate::stream_status::StreamStatus;
 
 // ---------------------------------------------------------------------------
+// Type aliases
+// ---------------------------------------------------------------------------
+
+type StreamStatusSetter<D, T> = Arc<dyn Fn(&mut D, StreamStatus<T>) + Send + Sync>;
+type StreamItemCallback<T, I> = Arc<dyn Fn(&mut T, I) + Send + Sync>;
+
+// ---------------------------------------------------------------------------
 // StreamHandle
 // ---------------------------------------------------------------------------
 
@@ -222,10 +229,7 @@ impl<D: Clone + Send + Sync + 'static, I: Send + 'static> StreamSource<D, I> {
                     item = stream.next() => {
                         match item {
                             Some(Ok(_)) => {}
-                            Some(Err(_)) => {
-                                break;
-                            }
-                            None => {
+                            Some(Err(_)) | None => {
                                 break;
                             }
                         }
@@ -260,8 +264,8 @@ pub struct StreamConfig<D, I, T> {
     domain: SharedDomainData<D>,
     rt: tokio::runtime::Handle,
     stream: StreamKind<I>,
-    setter: Arc<dyn Fn(&mut D, StreamStatus<T>) + Send + Sync>,
-    on_item: Arc<dyn Fn(&mut T, I) + Send + Sync>,
+    setter: StreamStatusSetter<D, T>,
+    on_item: StreamItemCallback<T, I>,
     initial: T,
     batch_interval: Option<Duration>,
 }

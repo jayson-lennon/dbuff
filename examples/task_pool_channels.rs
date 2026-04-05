@@ -1,5 +1,5 @@
 use dbuff::*;
-use kanal::{unbounded_async, AsyncReceiver, AsyncSender};
+use kanal::unbounded;
 use std::time::Duration;
 
 // --- User: a domain type returned by tasks ---
@@ -27,9 +27,11 @@ async fn main() {
     let rt = tokio::runtime::Handle::current();
 
     // --- Channel: callback pushes events here, main loop reads from here ---
-    // kanal is an async channel — both send and recv are async-compatible.
-    // We use unbounded() so the callback (which is sync) never blocks.
-    let (tx, rx): (AsyncSender<TaskEvent>, AsyncReceiver<TaskEvent>) = unbounded_async();
+    // kanal::unbounded() returns a sync sender and sync receiver.
+    // The sync sender is perfect for use inside the TaskPool callback
+    // (which is a sync Fn closure). The sync receiver can be converted
+    // to an async receiver for use in an async event loop.
+    let (tx, rx) = unbounded();
 
     // --- TaskPool<String, User> ---
     //   K = String  → task identifier (e.g. "fetch-user", "fetch-config")
@@ -51,9 +53,9 @@ async fn main() {
             key: key.clone(),
             status,
         });
-        // Note: we ignore send errors. If the receiver is dropped,
-        // events are silently discarded. Use tx.send()? if you want
-        // to propagate errors (but the callback can't return Result).
+        // Note: we use kanal's sync sender (tx) inside the callback.
+        // The sync send is non-blocking for unbounded channels.
+        // We ignore send errors — if the receiver is dropped, events are lost.
     });
 
     // --- Spawn tasks under different keys ---
@@ -68,7 +70,6 @@ async fn main() {
                 age: 30,
                 role: "admin".into(),
             }
-            // ← becomes TaskEvent { key: "fetch-user", status: Resolved(User { ... }) }
         }
     });
 
@@ -80,7 +81,6 @@ async fn main() {
                 age: 25,
                 role: "editor".into(),
             }
-            // ← becomes TaskEvent { key: "fetch-user-2", status: Resolved(User { ... }) }
         }
     });
 
@@ -92,35 +92,44 @@ async fn main() {
                 age: 35,
                 role: "viewer".into(),
             }
-            // ← becomes TaskEvent { key: "fetch-user-3", status: Resolved(User { ... }) }
         }
     });
 
     // --- Spawn a slow task that we'll abort ---
-    pool.spawn("slow-query".to_string(), || {
-        async {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            User {
-                name: "Nobody".into(),
-                age: 0,
-                role: "never".into(),
-            }
+    pool.spawn("slow-query".to_string(), || async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        User {
+            name: "Nobody".into(),
+            age: 0,
+            role: "never".into(),
         }
     });
 
+    // --- Abort the slow task immediately ---
+    // We abort BEFORE processing events so the event loop sees:
+    //   4 × Pending  (all four spawns)
+    //   3 × Resolved (the three fast fetches)
+    //   1 × Aborted  (slow-query, cancelled by abort())
+    println!("\n=== Aborting slow-query ===");
+    let was_running = pool.abort(&"slow-query".to_string());
+    println!("  abort returned: {was_running} (true = task was found and cancelled)");
+
     // --- Event loop: receive and process events from the channel ---
+    // Convert the sync receiver to an async receiver for use with .await.
     // Each task produces exactly 2 events: Pending (on spawn) then
     // Resolved/Aborted/Error (on completion).
     println!("\n=== Event loop ===");
     let mut event_count = 0;
     let mut resolved_count = 0;
+    let mut aborted_count = 0;
 
     // We expect 8 events total:
     //   4 × Pending  (one per spawn)
     //   3 × Resolved (fetch-user, fetch-user-2, fetch-user-3)
-    //   1 × Aborted  (slow-query — we abort it below)
+    //   1 × Aborted  (slow-query — we aborted it above)
+    let async_rx = rx.to_async();
     while event_count < 8 {
-        match rx.recv().await {
+        match async_rx.recv().await {
             Ok(event) => {
                 event_count += 1;
                 match event.status {
@@ -138,6 +147,7 @@ async fn main() {
                         );
                     }
                     TaskStatus::Aborted => {
+                        aborted_count += 1;
                         println!("  [{}] {}: cancelled", event_count, event.key);
                     }
                     TaskStatus::Error(ref e) => {
@@ -152,24 +162,17 @@ async fn main() {
         }
     }
 
-    // --- Abort the slow task before it finishes ---
-    // We already received its Pending event above. Calling abort()
-    // will cancel it and fire one more Aborted event through the channel.
-    println!("\n=== Aborting slow-query ===");
-    let was_running = pool.abort(&"slow-query".to_string());
-    println!("  abort returned: {was_running} (true = task was found and cancelled)");
-
-    // Drain the Aborted event
-    if let Ok(event) = rx.recv().await {
-        println!("  received: {} → {:?}", event.key, event.status);
-    }
-
     // --- Verify results ---
     println!("\n=== Summary ===");
     println!("  total events: {event_count}");
     println!("  resolved tasks: {resolved_count}");
+    println!("  aborted tasks: {aborted_count}");
     assert_eq!(resolved_count, 3, "exactly 3 tasks should have resolved");
-    assert_eq!(event_count, 8, "should have received all 8 events (4 pending + 3 resolved + 1 aborted)");
+    assert_eq!(aborted_count, 1, "exactly 1 task should have been aborted");
+    assert_eq!(
+        event_count, 8,
+        "should have received all 8 events (4 pending + 3 resolved + 1 aborted)"
+    );
 
     // --- Graceful shutdown ---
     println!("\n=== Shutting down ===");

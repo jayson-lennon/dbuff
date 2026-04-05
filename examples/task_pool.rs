@@ -90,8 +90,7 @@ async fn main() {
                 println!("  compute: resolved ({v})");
                 break;
             }
-            Some(TaskStatus::Pending) => {}
-            _ => {}
+            Some(_) | None => {}
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -105,14 +104,22 @@ async fn main() {
     // Wait for it to start
     tokio::time::sleep(Duration::from_millis(20)).await;
     let snap = domain.read();
-    assert!(snap.task_statuses.get("slow").map_or(false, |s| s.is_pending()));
+    assert!(
+        snap.task_statuses
+            .get("slow")
+            .is_some_and(TaskStatus::is_pending)
+    );
     println!("  slow: pending");
 
     let was_aborted = pool.abort(&"slow".to_string());
     assert!(was_aborted);
     tokio::time::sleep(Duration::from_millis(5)).await;
     let snap = domain.read();
-    assert!(snap.task_statuses.get("slow").map_or(false, |s| s.is_aborted()));
+    assert!(
+        snap.task_statuses
+            .get("slow")
+            .is_some_and(TaskStatus::is_aborted)
+    );
     println!("  slow: aborted");
 
     // Abort unknown key returns false

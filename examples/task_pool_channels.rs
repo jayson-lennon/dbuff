@@ -49,6 +49,9 @@ async fn main() {
     let pool: TaskPool<String, User> = TaskPool::new(rt, move |key: &String, status| {
         //   ^^^ key is a reference to the K you passed to spawn()
         //                     ^^^^^^ status is TaskStatus<T> = TaskStatus<User>
+        //
+        // When the tasks complete, this closure gets called and you can send the results somewhere
+        // else via this channel.
         let _ = tx.send(TaskEvent {
             key: key.clone(),
             status,
@@ -62,36 +65,30 @@ async fn main() {
     // Each task simulates fetching a user and returning a User struct.
     println!("=== Spawning tasks ===");
 
-    pool.spawn("fetch-user".to_string(), || {
-        async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            User {
-                name: "Alice".into(),
-                age: 30,
-                role: "admin".into(),
-            }
+    pool.spawn("fetch-user".to_string(), || async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        User {
+            name: "Alice".into(),
+            age: 30,
+            role: "admin".into(),
         }
     });
 
-    pool.spawn("fetch-user-2".to_string(), || {
-        async {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            User {
-                name: "Bob".into(),
-                age: 25,
-                role: "editor".into(),
-            }
+    pool.spawn("fetch-user-2".to_string(), || async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        User {
+            name: "Bob".into(),
+            age: 25,
+            role: "editor".into(),
         }
     });
 
-    pool.spawn("fetch-user-3".to_string(), || {
-        async {
-            tokio::time::sleep(Duration::from_millis(70)).await;
-            User {
-                name: "Carol".into(),
-                age: 35,
-                role: "viewer".into(),
-            }
+    pool.spawn("fetch-user-3".to_string(), || async {
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        User {
+            name: "Carol".into(),
+            age: 35,
+            role: "viewer".into(),
         }
     });
 

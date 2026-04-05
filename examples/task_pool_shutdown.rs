@@ -74,7 +74,7 @@ async fn main() {
     // --- Spawn 1 stubborn task ---
     // This task ignores the cancellation flag and sleeps for 10 seconds.
     // When shutdown() times out, tokio force-aborts it via JoinHandle::abort().
-    let _ = pool.spawn("stubborn".to_string(), || {
+    pool.spawn("stubborn".to_string(), || {
         async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
             // This line should never be reached — shutdown will abort us first

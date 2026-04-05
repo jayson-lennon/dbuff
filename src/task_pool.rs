@@ -142,12 +142,11 @@ mod tests {
     use std::collections::HashMap as StdHashMap;
     use std::sync::Arc;
 
+    type PoolStatuses<T> = Arc<Mutex<StdHashMap<String, Vec<TaskStatus<T>>>>>;
+
     fn make_pool<T>(
         rt: &Handle,
-    ) -> (
-        TaskPool<String, T>,
-        Arc<Mutex<StdHashMap<String, Vec<TaskStatus<T>>>>>,
-    )
+    ) -> (TaskPool<String, T>, PoolStatuses<T>)
     where
         T: Send + 'static,
     {
@@ -263,7 +262,7 @@ mod tests {
         // Then the task was aborted (status stays Pending since abort
         // happens via JoinHandle::abort, not via on_status_change).
         let log = statuses.lock().get("key").cloned().unwrap();
-        assert!(log.iter().any(|s| s.is_pending()));
+        assert!(log.iter().any(TaskStatus::is_pending));
     }
 
     #[tokio::test]

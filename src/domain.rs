@@ -48,7 +48,9 @@ impl<D: Clone + Send + 'static> DomainWriteHandle<D> {
     /// The loop exits when all [`SharedDomainData`] senders are dropped.
     pub async fn run(self) {
         loop {
-            let Ok(first) = self.rx.as_async().recv().await else { return };
+            let Ok(first) = self.rx.as_async().recv().await else {
+                return;
+            };
 
             let mut batch: Vec<Update<D>> = vec![first];
 
@@ -231,7 +233,11 @@ impl<D: Clone + Send + Sync + 'static> SharedDomainData<D> {
     /// assert_eq!(domain.read().total, 30);
     /// # }
     /// ```
-    pub fn bind<S>(&self, services: S, rt: tokio::runtime::Handle) -> crate::executor::DomainExecutor<D, S>
+    pub fn bind<S>(
+        &self,
+        services: S,
+        rt: tokio::runtime::Handle,
+    ) -> crate::executor::DomainExecutor<D, S>
     where
         S: Clone + Send + 'static,
     {

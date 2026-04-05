@@ -43,7 +43,10 @@ pub struct ChainHandle {
 impl std::future::Future for ChainHandle {
     type Output = Result<ControlFlow, tokio::task::JoinError>;
 
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
         let inner = unsafe { self.map_unchecked_mut(|s| &mut s.inner) };
         inner.poll(cx)
     }
@@ -270,7 +273,8 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
+                                    .change_context(DbuffErr),
                                 d,
                             )
                         });
@@ -330,7 +334,8 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
+                                    .change_context(DbuffErr),
                                 d,
                             )
                         });
@@ -378,7 +383,9 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
 /// - `T`: The output type of the last command in the chain.
 /// - `S`: The services type.
 pub struct DomainChain<D, T, S> {
-    future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, ChainError>> + Send + 'static>>,
+    future: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<T, ChainError>> + Send + 'static>,
+    >,
     domain: SharedDomainData<D>,
     services: S,
     rt: tokio::runtime::Handle,
@@ -436,7 +443,8 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
+                                    .change_context(DbuffErr),
                                 d,
                             )
                         });
@@ -495,7 +503,8 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
+                                    .change_context(DbuffErr),
                                 d,
                             )
                         });
@@ -611,7 +620,8 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared))))
+                                    .change_context(DbuffErr),
                                 d,
                             )
                         });

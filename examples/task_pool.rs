@@ -86,7 +86,31 @@ async fn main() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    // --- 3. Different keys run independently ---
+    // --- 3. Abort a running task ---
+    println!("\n=== Abort a running task ===");
+    pool.spawn("slow".to_string(), || async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        0
+    });
+    // Wait for it to start
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let snap = domain.read();
+    assert!(snap.task_statuses.get("slow").map_or(false, |s| s.is_pending()));
+    println!("  slow: pending");
+
+    let was_aborted = pool.abort(&"slow".to_string());
+    assert!(was_aborted);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let snap = domain.read();
+    assert!(snap.task_statuses.get("slow").map_or(false, |s| s.is_aborted()));
+    println!("  slow: aborted");
+
+    // Abort unknown key returns false
+    let was_aborted = pool.abort(&"nonexistent".to_string());
+    assert!(!was_aborted);
+    println!("  nonexistent: abort returned false (expected)");
+
+    // --- 4. Different keys run independently ---
     println!("\n=== Independent keys ===");
     pool.spawn("alpha".to_string(), || async { 1 });
     pool.spawn("beta".to_string(), || async { 2 });
@@ -101,7 +125,7 @@ async fn main() {
     println!("  alpha: {alpha:?}");
     println!("  beta: {beta:?}");
 
-    // --- 4. Consistent snapshot ---
+    // --- 5. Consistent snapshot ---
     println!("\n=== Consistent snapshot ===");
     domain.modify(|d| d.counter = 100);
     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -115,7 +139,7 @@ async fn main() {
         snapshot.task_statuses.get("compute").unwrap()
     );
 
-    // --- 5. Graceful shutdown ---
+    // --- 6. Graceful shutdown ---
     println!("\n=== Graceful shutdown ===");
     pool.shutdown(Duration::from_secs(1)).await;
     println!("  shutdown complete");

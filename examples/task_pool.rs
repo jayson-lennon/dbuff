@@ -5,8 +5,6 @@ use std::time::Duration;
 // --- Domain data: the shared state your app reads from ---
 #[derive(Debug, Clone, Default)]
 struct AppData {
-    counter: i32,
-    // T is i32 here, so TaskStatus<i32> can hold Resolved(42), Resolved(99), etc.
     task_statuses: HashMap<String, TaskStatus<i32>>,
 }
 

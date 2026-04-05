@@ -9,8 +9,10 @@ struct AppData {
 }
 
 #[derive(Debug, Clone, wherror::Error)]
-#[error(debug)]
-struct AppError;
+#[error("step failed: {reason}")]
+struct AppError {
+    reason: String,
+}
 
 struct Add(i32);
 
@@ -34,7 +36,7 @@ impl Command<()> for Fail {
 
     async fn execute(self, _: ()) -> Result<Self::Output, Self::Error> {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        Err(AppError)
+        Err(AppError { reason: "something went wrong".into() })
     }
 }
 
@@ -89,7 +91,9 @@ async fn main() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    // Poll step2_status: Pending → Error
+    // Poll step2_status: Pending → Error.
+    // The error propagated via .tracked() is the actual AppError from Fail,
+    // not a generic "chain error" string.
     loop {
         let state = domain.read();
         match &state.step2_status {
@@ -131,5 +135,8 @@ async fn main() {
     assert!(state.step1_status.is_resolved());
     assert_eq!(*state.step1_status.resolved().unwrap(), 10);
     assert!(state.step2_status.is_error());
+    let err_msg = state.step2_status.error().unwrap().to_string();
+    assert!(err_msg.contains("step failed"), "expected actual error, got: {err_msg}");
+    assert!(!err_msg.contains("chain error"), "should not be generic 'chain error'");
     assert!(!state.error_log.is_empty());
 }

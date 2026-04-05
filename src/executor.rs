@@ -11,6 +11,8 @@ use crate::error::BoxError;
 #[cfg(feature = "error-stack")]
 use crate::error::DbuffErr;
 #[cfg(feature = "error-stack")]
+use crate::error::ErasedError;
+#[cfg(feature = "error-stack")]
 use error_stack::Report;
 
 #[cfg(feature = "error-stack")]
@@ -19,6 +21,8 @@ type ErrorHandler<D> =
 #[cfg(not(feature = "error-stack"))]
 type ErrorHandler<D> =
     Option<Arc<dyn Fn(Box<dyn std::error::Error + Send + Sync>, &mut D) + Send + Sync>>;
+
+type ChainError = Arc<dyn std::error::Error + Send + Sync>;
 
 /// Handle to a spawned chain task.
 ///
@@ -67,6 +71,46 @@ impl<T: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static> CmdError fo
 pub(crate) trait CmdError: std::error::Error + Send + Sync + 'static {}
 #[cfg(not(feature = "error-stack"))]
 impl<T: std::error::Error + Send + Sync + 'static> CmdError for T {}
+
+#[cfg(not(feature = "error-stack"))]
+struct ArcErrorWrapper(Arc<dyn std::error::Error + Send + Sync>);
+
+#[cfg(not(feature = "error-stack"))]
+impl std::fmt::Display for ArcErrorWrapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(not(feature = "error-stack"))]
+impl std::fmt::Debug for ArcErrorWrapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(not(feature = "error-stack"))]
+impl std::error::Error for ArcErrorWrapper {}
+
+#[cfg(feature = "error-stack")]
+struct DebugDisplayAdapter(Arc<dyn ErasedError>);
+
+#[cfg(feature = "error-stack")]
+impl std::fmt::Display for DebugDisplayAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(feature = "error-stack")]
+impl std::fmt::Debug for DebugDisplayAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(feature = "error-stack")]
+impl std::error::Error for DebugDisplayAdapter {}
 
 /// A domain-bound executor for chaining commands with ergonomic setters.
 ///
@@ -203,29 +247,40 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
         let setter = Arc::new(setter);
 
         let future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
+            Box<dyn std::future::Future<Output = Result<C::Output, ChainError>> + Send + 'static>,
         > = Box::pin(async move {
             match cmd.execute(services).await {
                 Ok(output) => {
                     let setter = setter;
                     let output_for_setter = output.clone();
                     domain.modify(move |d| setter(d, &output_for_setter));
-                    Some(output)
+                    Ok(output)
                 }
                 Err(e) => {
+                    #[cfg(feature = "error-stack")]
+                    let shared: Arc<dyn ErasedError> = Arc::new(e);
+                    #[cfg(feature = "error-stack")]
+                    let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                    #[cfg(not(feature = "error-stack"))]
+                    let err: ChainError = Arc::new(e);
+
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
                                 d,
                             )
                         });
                         #[cfg(not(feature = "error-stack"))]
-                        domain.modify(move |d| h(Box::new(e), d));
+                        {
+                            let err = err.clone();
+                            domain.modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                        }
                     }
-                    None
+                    Err(err)
                 }
             }
         });
@@ -257,24 +312,35 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
         let domain = self.domain.clone();
 
         let future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
+            Box<dyn std::future::Future<Output = Result<(), ChainError>> + Send + 'static>,
         > = Box::pin(async move {
             match cmd.execute(services).await {
-                Ok(_) => Some(()),
+                Ok(_) => Ok(()),
                 Err(e) => {
+                    #[cfg(feature = "error-stack")]
+                    let shared: Arc<dyn ErasedError> = Arc::new(e);
+                    #[cfg(feature = "error-stack")]
+                    let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                    #[cfg(not(feature = "error-stack"))]
+                    let err: ChainError = Arc::new(e);
+
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
                                 d,
                             )
                         });
                         #[cfg(not(feature = "error-stack"))]
-                        domain.modify(move |d| h(Box::new(e), d));
+                        {
+                            let err = err.clone();
+                            domain.modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                        }
                     }
-                    None
+                    Err(err)
                 }
             }
         });
@@ -312,7 +378,7 @@ impl<D: Clone + Send + Sync + 'static, S: Clone + Send + 'static> DomainExecutor
 /// - `T`: The output type of the last command in the chain.
 /// - `S`: The services type.
 pub struct DomainChain<D, T, S> {
-    future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send + 'static>>,
+    future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, ChainError>> + Send + 'static>>,
     domain: SharedDomainData<D>,
     services: S,
     rt: tokio::runtime::Handle,
@@ -346,30 +412,41 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let setter = Arc::new(setter);
 
         let future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
+            Box<dyn std::future::Future<Output = Result<C::Output, ChainError>> + Send + 'static>,
         > = Box::pin(async move {
-            self.future.await.as_ref()?;
+            self.future.await?;
             match cmd.execute(services).await {
                 Ok(output) => {
                     let setter = setter;
                     let output_for_setter = output.clone();
                     domain.modify(move |d| setter(d, &output_for_setter));
-                    Some(output)
+                    Ok(output)
                 }
                 Err(e) => {
+                    #[cfg(feature = "error-stack")]
+                    let shared: Arc<dyn ErasedError> = Arc::new(e);
+                    #[cfg(feature = "error-stack")]
+                    let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                    #[cfg(not(feature = "error-stack"))]
+                    let err: ChainError = Arc::new(e);
+
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
                                 d,
                             )
                         });
                         #[cfg(not(feature = "error-stack"))]
-                        domain.modify(move |d| h(Box::new(e), d));
+                        {
+                            let err = err.clone();
+                            domain.modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                        }
                     }
-                    None
+                    Err(err)
                 }
             }
         });
@@ -399,25 +476,36 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let domain = self.domain.clone();
 
         let future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>,
+            Box<dyn std::future::Future<Output = Result<(), ChainError>> + Send + 'static>,
         > = Box::pin(async move {
-            self.future.await.as_ref()?;
+            self.future.await?;
             match cmd.execute(services).await {
-                Ok(_) => Some(()),
+                Ok(_) => Ok(()),
                 Err(e) => {
+                    #[cfg(feature = "error-stack")]
+                    let shared: Arc<dyn ErasedError> = Arc::new(e);
+                    #[cfg(feature = "error-stack")]
+                    let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                    #[cfg(not(feature = "error-stack"))]
+                    let err: ChainError = Arc::new(e);
+
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
                                 d,
                             )
                         });
                         #[cfg(not(feature = "error-stack"))]
-                        domain.modify(move |d| h(Box::new(e), d));
+                        {
+                            let err = err.clone();
+                            domain.modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                        }
                     }
-                    None
+                    Err(err)
                 }
             }
         });
@@ -498,7 +586,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let setter = Arc::new(setter);
 
         let future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<C::Output>> + Send + 'static>,
+            Box<dyn std::future::Future<Output = Result<C::Output, ChainError>> + Send + 'static>,
         > = Box::pin(async move {
             let prev = self.future.await?;
             let cmd = factory(&prev);
@@ -507,22 +595,33 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
                     let setter = setter;
                     let output_for_setter = output.clone();
                     domain.modify(move |d| setter(d, &output_for_setter));
-                    Some(output)
+                    Ok(output)
                 }
                 Err(e) => {
+                    #[cfg(feature = "error-stack")]
+                    let shared: Arc<dyn ErasedError> = Arc::new(e);
+                    #[cfg(feature = "error-stack")]
+                    let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                    #[cfg(not(feature = "error-stack"))]
+                    let err: ChainError = Arc::new(e);
+
                     if let Some(h) = &err_handler {
                         let h = h.clone();
                         #[cfg(feature = "error-stack")]
                         domain.modify(move |d| {
                             h(
-                                Report::new(BoxError(Box::new(e))).change_context(DbuffErr),
+                                Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr),
                                 d,
                             )
                         });
                         #[cfg(not(feature = "error-stack"))]
-                        domain.modify(move |d| h(Box::new(e), d));
+                        {
+                            let err = err.clone();
+                            domain.modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                        }
                     }
-                    None
+                    Err(err)
                 }
             }
         });
@@ -629,23 +728,24 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
         let setter = Arc::new(status_setter);
 
         let future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<T>> + Send + 'static>,
+            Box<dyn std::future::Future<Output = Result<T, ChainError>> + Send + 'static>,
         > = Box::pin(async move {
             {
                 let setter = setter.clone();
                 domain.modify(move |d| setter(d, TaskStatus::Pending));
             }
             match self.future.await {
-                Some(output) => {
+                Ok(output) => {
                     let output_for_status = output.clone();
                     let setter = setter.clone();
                     domain.modify(move |d| setter(d, TaskStatus::Resolved(output_for_status)));
-                    Some(output)
+                    Ok(output)
                 }
-                None => {
+                Err(e) => {
                     let setter = setter.clone();
-                    domain.modify(move |d| setter(d, "chain error".to_string().into()));
-                    None
+                    let e_for_status = e.clone();
+                    domain.modify(move |d| setter(d, TaskStatus::Error(e_for_status)));
+                    Err(e)
                 }
             }
         });
@@ -669,7 +769,7 @@ impl<D: Clone + Send + Sync + 'static, T: Send + 'static, S: Clone + Send + 'sta
     pub fn go(self) -> ChainHandle {
         ChainHandle {
             inner: self.rt.spawn(async move {
-                if self.future.await.is_some() {
+                if self.future.await.is_ok() {
                     ControlFlow::Continue
                 } else {
                     ControlFlow::Break
@@ -708,7 +808,7 @@ macro_rules! impl_parallel {
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
-                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ChainError>> + Send + 'static>> =
                         Box::pin(async move {
                             let results = tokio::join!(
                                 $(
@@ -717,23 +817,45 @@ macro_rules! impl_parallel {
                                             Ok(output) => {
                                                 let o = output.clone();
                                                 [<domain_ $idx>].modify(move |d| $setter(d, &o));
-                                                true
+                                                Ok(true)
                                             }
                                             Err(e) => {
+                                                #[cfg(feature = "error-stack")]
+                                                let shared: Arc<dyn ErasedError> = Arc::new(e);
+                                                #[cfg(feature = "error-stack")]
+                                                let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                                                #[cfg(not(feature = "error-stack"))]
+                                                let err: ChainError = Arc::new(e);
+
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
-                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                    {
+                                                        let err = err.clone();
+                                                        [<domain_ $idx>].modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                                                    }
                                                 }
-                                                false
+                                                Err(err)
                                             }
                                         }
                                     },
                                 )+
                             );
-                            if $(results.$idx)&&+ { Some(()) } else { None }
+                            let mut first_error: Option<ChainError> = None;
+                            $(
+                                if let Err(e) = &results.$idx {
+                                    if first_error.is_none() {
+                                        first_error = Some(e.clone());
+                                    }
+                                }
+                            )+
+                            match first_error {
+                                Some(e) => Err(e),
+                                None => Ok(()),
+                            }
                         });
 
                     DomainChain {
@@ -773,9 +895,9 @@ macro_rules! impl_parallel {
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
-                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ChainError>> + Send + 'static>> =
                         Box::pin(async move {
-                            prev.await.as_ref()?;
+                            prev.await?;
                             let results = tokio::join!(
                                 $(
                                     async move {
@@ -783,23 +905,45 @@ macro_rules! impl_parallel {
                                             Ok(output) => {
                                                 let o = output.clone();
                                                 [<domain_ $idx>].modify(move |d| $setter(d, &o));
-                                                true
+                                                Ok(true)
                                             }
                                             Err(e) => {
+                                                #[cfg(feature = "error-stack")]
+                                                let shared: Arc<dyn ErasedError> = Arc::new(e);
+                                                #[cfg(feature = "error-stack")]
+                                                let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                                                #[cfg(not(feature = "error-stack"))]
+                                                let err: ChainError = Arc::new(e);
+
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
-                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                    {
+                                                        let err = err.clone();
+                                                        [<domain_ $idx>].modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                                                    }
                                                 }
-                                                false
+                                                Err(err)
                                             }
                                         }
                                     },
                                 )+
                             );
-                            if $(results.$idx)&&+ { Some(()) } else { None }
+                            let mut first_error: Option<ChainError> = None;
+                            $(
+                                if let Err(e) = &results.$idx {
+                                    if first_error.is_none() {
+                                        first_error = Some(e.clone());
+                                    }
+                                }
+                            )+
+                            match first_error {
+                                Some(e) => Err(e),
+                                None => Ok(()),
+                            }
                         });
 
                     DomainChain {
@@ -834,28 +978,50 @@ macro_rules! impl_parallel {
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
-                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ChainError>> + Send + 'static>> =
                         Box::pin(async move {
                             let results = tokio::join!(
                                 $(
                                     async move {
                                         match $cmd.execute([<services_ $idx>]).await {
-                                            Ok(_) => true,
+                                            Ok(_) => Ok(true),
                                             Err(e) => {
+                                                #[cfg(feature = "error-stack")]
+                                                let shared: Arc<dyn ErasedError> = Arc::new(e);
+                                                #[cfg(feature = "error-stack")]
+                                                let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                                                #[cfg(not(feature = "error-stack"))]
+                                                let err: ChainError = Arc::new(e);
+
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
-                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                    {
+                                                        let err = err.clone();
+                                                        [<domain_ $idx>].modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                                                    }
                                                 }
-                                                false
+                                                Err(err)
                                             }
                                         }
                                     },
                                 )+
                             );
-                            if $(results.$idx)&&+ { Some(()) } else { None }
+                            let mut first_error: Option<ChainError> = None;
+                            $(
+                                if let Err(e) = &results.$idx {
+                                    if first_error.is_none() {
+                                        first_error = Some(e.clone());
+                                    }
+                                }
+                            )+
+                            match first_error {
+                                Some(e) => Err(e),
+                                None => Ok(()),
+                            }
                         });
 
                     DomainChain {
@@ -891,29 +1057,51 @@ macro_rules! impl_parallel {
                         let [<err_handler_ $idx>] = err_handler.clone();
                     )+
 
-                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Option<()>> + Send + 'static>> =
+                    let future: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ChainError>> + Send + 'static>> =
                         Box::pin(async move {
-                            prev.await.as_ref()?;
+                            prev.await?;
                             let results = tokio::join!(
                                 $(
                                     async move {
                                         match $cmd.execute([<services_ $idx>]).await {
-                                            Ok(_) => true,
+                                            Ok(_) => Ok(true),
                                             Err(e) => {
+                                                #[cfg(feature = "error-stack")]
+                                                let shared: Arc<dyn ErasedError> = Arc::new(e);
+                                                #[cfg(feature = "error-stack")]
+                                                let err: ChainError = Arc::new(DebugDisplayAdapter(shared.clone()));
+
+                                                #[cfg(not(feature = "error-stack"))]
+                                                let err: ChainError = Arc::new(e);
+
                                                 if let Some(h) = &[<err_handler_ $idx>] {
                                                     let h = h.clone();
                                                     #[cfg(feature = "error-stack")]
-                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(e))).change_context(DbuffErr), d));
+                                                    [<domain_ $idx>].modify(move |d| h(Report::new(BoxError(Box::new(DebugDisplayAdapter(shared)))).change_context(DbuffErr), d));
                                                     #[cfg(not(feature = "error-stack"))]
-                                                    [<domain_ $idx>].modify(move |d| h(Box::new(e), d));
+                                                    {
+                                                        let err = err.clone();
+                                                        [<domain_ $idx>].modify(move |d| h(Box::new(ArcErrorWrapper(err)), d));
+                                                    }
                                                 }
-                                                false
+                                                Err(err)
                                             }
                                         }
                                     },
                                 )+
                             );
-                            if $(results.$idx)&&+ { Some(()) } else { None }
+                            let mut first_error: Option<ChainError> = None;
+                            $(
+                                if let Err(e) = &results.$idx {
+                                    if first_error.is_none() {
+                                        first_error = Some(e.clone());
+                                    }
+                                }
+                            )+
+                            match first_error {
+                                Some(e) => Err(e),
+                                None => Ok(()),
+                            }
                         });
 
                     DomainChain {

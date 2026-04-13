@@ -1,7 +1,13 @@
 [package]
 name = "dbuff"
-version = "0.1.0"
 edition = "2024"
+version = "0.1.0"
+description = "Double-buffered state with async command chains, streaming, and keyed task pools for ratatui applications"
+license = "LGPL-3.0-or-later"
+repository = "https://github.com/jayson-lennon/dbuff"
+keywords = ["async", "tokio", "double-buffer", "command", "state"]
+categories = ["asynchronous", "command-line-interface"]
+readme = "README.md"
 
 [dependencies]
 arc-swap = "1"
